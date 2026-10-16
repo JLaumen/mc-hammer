@@ -7,7 +7,7 @@ public import MCHammer.Aiger.Parser
 /-!
 # Printing AIGER files
 
-ASCII AIGER output, for dumps: `circuitToAag`. Untrusted. Shared mappings and
+ASCII AIGER output, for rIC3 and for dumps: `circuitToAag`. Untrusted. Shared mappings and
 interventions are written as `MAPPING` and `INTERVENTION` comment blocks, which the reader
 selects over symbol annotations.
 -/

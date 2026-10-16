@@ -20,7 +20,9 @@ or fails closed:
    for the model.
 
 `checkObligations` (the CLI's `--unsafe` mode) establishes the nine obligations without the
-semantic claim.
+semantic claim. `checkProofs`, preparation and `verifyAll` together, is the compiled check that
+`mc_hammer` runs by `nativeEqTrue` on CaDiCaL's proofs (`solveAll`);
+`isSafe_and_isLive_of_checkProofs` makes its acceptance a proof.
 -/
 
 namespace MCHammer
@@ -136,6 +138,21 @@ structure Verified (input : Input) extends Preparation input where
 theorem Verified.isSafe_and_isLive (verified : Verified input) :
     input.model.IsSafe ∧ input.model.IsLive :=
   Obligations.isSafe_and_isLive verified.preparedOk verified.eligible verified.certificate.valid
+
+/-- `prepare input` succeeds and its proofs pass `verifyAll`: what `mc_hammer` checks by
+`nativeEqTrue` for a certificate. -/
+def checkProofs (input : Input) (proofs : Proofs) : Bool :=
+  match prepare input with
+  | .ok preparation => verifyAll preparation.prepared proofs
+  | .error _ => false
+
+theorem isSafe_and_isLive_of_checkProofs (checked : checkProofs input proofs = true) :
+    input.model.IsSafe ∧ input.model.IsLive := by
+  unfold checkProofs at checked
+  split at checked
+  next preparation _ =>
+    exact Verified.isSafe_and_isLive { preparation with certificate := ⟨proofs, checked⟩ }
+  next => cases checked
 
 /-- Check a parsed model against a parsed witness. -/
 def check (config : SolverConfig) (model witness : Aiger.Parsed) :
