@@ -1,11 +1,14 @@
 import MCHammer.Aiger.Printer
+import MCHammer.Counterexample.Replay
 import MCHammer.Obligations.Input
+import MCHammer.Aiger.Quote
 
 /-! # AIGER reader tests
 
 Certifaiger's witness metadata (`<`/`=` symbol annotations, `MAPPING`/`INTERVENTION` comment
 blocks) read the same way from ASCII and binary files, the renumbering of ASCII gates into binary
-order, and rejected inputs. -/
+order, rejected inputs, witness traces with their replay, and the packed form of the example
+circuits, which decodes to the circuit and reads back from its quotation. -/
 
 namespace MCHammer.Tests.AigerReader
 
@@ -99,6 +102,14 @@ private def reencoding : IO Unit := do
   require (again.circuit == shuffled.circuit && again.shared == shuffled.shared &&
       again.rename.isEmpty) "printed circuit is not canonical"
 
+private def packing : IO Unit := do
+  for name in ["arbiter", "arbiter_unsafe", "philosophers", "philosophers_naive"] do
+    let c := (← parseFile s!"examples/aiger/{name}.aag").circuit
+    let p := PackedCircuit.ofCircuit c
+    require (p.decode == c) s!"{name}: the packed circuit decodes differently"
+    require ((unquotePackedCircuit? (Lean.toExpr p)).map (·.decode) == some c)
+      s!"{name}: no read-back"
+
 private def rejections : IO Unit := do
   for source in ["xag 0 0 0 0 0\n", "aag 1 1 0 0\n", "aag 01 1 0 0 0\n2\n", "aag 1 1 0 0 0\n",
       "aag 1 1 0 1 0\n2\n9\n", "aag 1 2 0 0 0\n2\n", "aag 2 2 0 0 0\n2\n2\n", "aag 1 1 0 0 0\n3\n",
@@ -112,11 +123,76 @@ private def rejections : IO Unit := do
   for bytes in [#[0x81, 0, 0], #[0, 0], #[3, 0], #[2, 1], #[2], #[0x82, 0x80, 0], #[2, 0, 0]] do
     require (!parses (gate bytes)) s!"accepted binary gate {bytes}"
 
+/-- The witness format of the AIGER 1.9 report (FMV-TR-11-2, Section 6). -/
+private def traces : IO Unit := do
+  let reads (source : String) (expected : Counterexample) : IO Unit :=
+    match parseCounterexample source.toUTF8 with
+    | .ok parsed => require (parsed == expected) s!"misread witness {repr source}"
+    | .error error => throw (IO.userError s!"rejected witness {repr source}: {error}")
+  reads "1\nb0j1\n0x\n10\n0x\n.\n" ⟨#[.bad 0, .justice 1], #[.zero, .unknown],
+    #[#[.one, .zero], #[.zero, .unknown]]⟩
+  -- No latches and no inputs; no final newline.
+  reads "1\nb0\n\n\n\n.\n" ⟨#[.bad 0], #[], #[#[], #[]]⟩
+  reads "1\nb0\n0\n1x\n." ⟨#[.bad 0], #[.zero], #[#[.one, .unknown]]⟩
+  -- The first witness of status 1; status 0 and 2 witnesses have no trace.
+  reads "0\nb1\n.\n2\nj0\n.\n1\nb0\n1\n0\n.\n1\nb1\n0\n1\n.\n" ⟨#[.bad 0], #[.one], #[#[.zero]]⟩
+  -- Comments end their line; a line that holds only a comment is dropped.
+  reads "c produced by a model checker\n1\nb0c bad 0\n01\nc step 0\n\n.\n"
+    ⟨#[.bad 0], #[.zero, .one], #[#[]]⟩
+  for source in ["", "0\nb0\n.\n", "0\nb0\n\n0\n.\n", "1\n\n\n0\n.\n", "1\nb0\n\n.\n",
+      "1\nb0\n\n0\n", "1\nb0\n\n0\n.\n\n", "1\nb0\n\n0\n.\n0\n", "3\nb0\n.\n", "1\nb\n\n0\n.\n",
+      "1\nf0\n\n0\n.\n", "1\nb0\n\n2\n.\n", "1\nb0\n\n1 0\n.\n"] do
+    require (!(parseCounterexample source.toUTF8).isOk) s!"accepted witness {repr source}"
+
+/-- Input `x` (variable 1) is copied into latch `l` (variable 2), reset to 0; `l` is the bad
+literal and the only literal of a justice property. -/
+private def copy : Circuit :=
+  { maxVar := 2, inputs := #[2], latches := #[{ current := 4, next := 2, reset := 0 }],
+    bad := #[4], justice := #[#[4]] }
+
+private def witness (property : String) (vectors : List String) : IO Counterexample :=
+  IO.ofExcept <| parseCounterexample <|
+    ("\n".intercalate (["1", property, "0"] ++ vectors ++ [".", ""])).toUTF8
+
+private def leaves : Counterexample.Columns → Nat
+  | .leaf .. => 1
+  | .node even odd => leaves even + leaves odd
+
+private def replays : IO Unit := do
+  -- Long traces of large circuits (`arbitrated_top_n3_w8_d128_e0`: 22 448 columns of 306 bits) get
+  -- larger leaves, at most `maxLeaves`, so that their quoted checks compile quickly.
+  let values := (Array.range 22448).map (· * 2654435761 % 2 ^ 306)
+  let columns := Counterexample.Columns.ofArray 306 values
+  require (leaves columns ≤ Counterexample.maxLeaves &&
+      (List.range values.size).all fun i => columns.get i % 2 ^ 306 == values[i]!)
+    "trie of a long trace"
+  let safe (cex : Counterexample) : Bool := match Counterexample.replay copy cex with
+    | .ok r => Counterexample.checkUnsafe copy r.len r.columns r.index
+    | .error _ => false
+  let lasso (cex : Counterexample) : Bool := match Counterexample.replayLasso copy cex with
+    | .ok (r, loop) => Counterexample.checkLasso copy r.len r.columns r.index loop
+    | .error _ => false
+  require (safe (← witness "b0" ["1", "0"])) "rejected a counterexample to safety"
+  require (!safe (← witness "b0" ["0", "0"])) "accepted a trace that stays safe"
+  require (lasso (← witness "j0" ["1", "1"])) "rejected a lasso"
+  -- Without a state to step back to, or with the loop outside the fairness, there is no lasso.
+  require (!lasso (← witness "j0" ["0", "0"])) "accepted a trace without the justice literal"
+  for (property, vectors) in [("b1", ["1"]), ("b0", ["11"]), ("j0", ["1"]), ("j1", ["1"])] do
+    require (!safe (← witness property vectors) && !lasso (← witness property vectors))
+      s!"replayed {property} {vectors}"
+  -- The loop is the first state that the last one steps back to.
+  match Counterexample.replayLasso copy (← witness "j0" ["1", "1", "1"]) with
+  | .ok (_, loop) => require (loop == 1) s!"loop {loop}, expected 1"
+  | .error error => throw (IO.userError error)
+
 def run : IO Unit := do
   metadata false
   metadata true
   reencoding
+  packing
   rejections
+  traces
+  replays
   IO.println "passed AIGER reader tests"
 
 end MCHammer.Tests.AigerReader

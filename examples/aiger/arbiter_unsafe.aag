@@ -1,0 +1,43 @@
+aag 17 4 6 0 7 1 0 2 1
+2
+4
+6
+8
+10 2 0
+12 4 0
+14 25 0
+16 27 0
+18 31 0
+20 33 0
+22
+1
+1
+0
+0
+3
+22 12 10
+24 15 7
+26 17 15
+28 17 14
+30 19 9
+32 21 19
+34 21 18
+i0 req_0
+i1 req_1
+i2 commit_0
+i3 commit_1
+l0 pending_0
+l1 pending_1
+l2 monitor_on_0
+l3 monitor_dead_0
+l4 monitor_on_1
+l5 monitor_dead_1
+b0 client_1_granted_over_client_0
+j0 starve_0
+j1 starve_1
+f0 client_0_pauses
+c
+Two-client fixed-priority arbiter, variant unsafe.
+Client 0 always wins; client 1 is granted only while client 0 has nothing pending.
+Bad state: client 1 granted over a pending client 0. Justice property i: client i waits forever after the monitor commits.
+Fairness: req_0 is low infinitely often.

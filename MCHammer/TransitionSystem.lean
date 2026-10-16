@@ -12,7 +12,8 @@ Constrained transition systems with safety and edge-liveness properties (`Transi
 trace is a sequence of states. Proved here: inductive safety makes a system safe
 (`Inductive.safe`), and a ranked witness whose traces recur makes it live
 (`RankedWitness.isLive_of_eventuallyRecurrent`); a trace over finitely many states recurs
-(`eventuallyRecurrent_of_finite`).
+(`eventuallyRecurrent_of_finite`). The positions of a lasso's infinite trace (`lassoIndex`) serve
+the counterexamples to liveness of circuits.
 -/
 
 namespace MCHammer
@@ -227,5 +228,47 @@ theorem isLive_of_eventuallyRecurrent (ranked : sys.RankedWitness)
 end RankedWitness
 
 end TransitionSystem
+
+/-! ## Lassos -/
+
+/-- The position after `k` in a lasso of `len` states that returns to `loop`. -/
+def lassoNext (len loop k : Nat) : Nat := if k + 1 < len then k + 1 else loop
+
+/-- Position in the states of the infinite trace that follows `len` states and then returns to
+`loop`, over and over. -/
+def lassoIndex (len loop : Nat) : Nat → Nat
+  | 0 => 0
+  | i + 1 => lassoNext len loop (lassoIndex len loop i)
+
+theorem lassoIndex_lt {len loop : Nat} (nonempty : 0 < len) (inRange : loop < len) :
+    ∀ i, lassoIndex len loop i < len
+  | 0 => by simp [lassoIndex, nonempty]
+  | i + 1 => by
+      have := lassoIndex_lt nonempty inRange i
+      grind [lassoIndex, lassoNext]
+
+private theorem lassoIndex_advance {len loop : Nat} (i : Nat) :
+    ∀ d, lassoIndex len loop i + d < len →
+      lassoIndex len loop (i + d) = lassoIndex len loop i + d
+  | 0, _ => rfl
+  | d + 1, bound => by
+      have := lassoIndex_advance (len := len) (loop := loop) i d (by omega)
+      grind [lassoIndex, lassoNext]
+
+/-- Every state of the loop is visited again after any step. -/
+theorem lassoIndex_hits {len loop : Nat} (nonempty : 0 < len) (inRange : loop < len)
+    (k p : Nat) (above : loop ≤ p) (below : p < len) :
+    ∃ i, k ≤ i ∧ lassoIndex len loop i = p := by
+  have bound := lassoIndex_lt nonempty inRange k
+  have toLast := lassoIndex_advance (len := len) (loop := loop) k
+    (len - 1 - lassoIndex len loop k) (by omega)
+  have atLast : lassoIndex len loop (k + (len - 1 - lassoIndex len loop k)) = len - 1 := by
+    rw [toLast]; omega
+  have wrapped : lassoIndex len loop (k + (len - 1 - lassoIndex len loop k) + 1) = loop := by
+    grind [lassoIndex, lassoNext]
+  have toTarget := lassoIndex_advance (len := len) (loop := loop)
+    (k + (len - 1 - lassoIndex len loop k) + 1) (p - loop) (by rw [wrapped]; omega)
+  refine ⟨k + (len - 1 - lassoIndex len loop k) + 1 + (p - loop), by omega, ?_⟩
+  rw [toTarget, wrapped]; omega
 
 end MCHammer

@@ -2,6 +2,7 @@ module
 
 public import MCHammer.Aig
 public import MCHammer.Aiger.Parser
+public import MCHammer.Aiger.Packed
 
 @[expose] public section
 
@@ -11,7 +12,7 @@ public import MCHammer.Aiger.Parser
 A model, a witness circuit, and the witness's Certifaiger metadata: shared mappings (a witness
 literal that represents a model literal) and interventions (the witness reads `target` as `source`
 in the next state of an edge); `none` selects Certifaiger's defaults. `Input.ofParsed` reads them
-from parsed files.
+from parsed files, and `PackedInput` is the form `mc_hammer` writes into terms.
 
 `Input.validate` rejects what the obligations are not built for: circuits not in binary AIGER order
 (`Circuit.binary`, into which the reader puts ASCII files) or with literals out of range, liveness
@@ -212,6 +213,42 @@ theorem validate_spec {input : Input} (h : input.validate = .ok ()) :
     exact ⟨Circuit.binary_spec model, Circuit.binary_spec witness, live⟩
 
 end Input
+
+/-- A checker input without its model, packed like `Aiger.PackedCircuit`, as `mc_hammer` writes it
+into terms. -/
+structure PackedInput where
+  witness : Aiger.PackedCircuit
+  width : Nat
+  shared : Option Aiger.Packed
+  interventions : Option Aiger.Packed
+
+namespace PackedInput
+
+/-- The input of `model` with the witness and metadata that `p` packs. -/
+def decode (model : Aiger.Circuit) (p : PackedInput) : Input where
+  model
+  witness := p.witness.decode
+  shared := p.shared.map fun packed => ⟨packed.toList (2 * p.width) fun entry =>
+    { witness := Aiger.field0 p.width entry, model := Aiger.fieldsFrom1 p.width entry }⟩
+  interventions := p.interventions.map fun packed => ⟨packed.toList (2 * p.width) fun entry =>
+    { source := Aiger.field0 p.width entry, target := Aiger.fieldsFrom1 p.width entry }⟩
+
+/-- A packed form of `input`. Untrusted: the checks run on what it decodes to. -/
+def ofInput (input : Input) : PackedInput :=
+  let shared := input.shared.getD #[]
+  let interventions := input.interventions.getD #[]
+  let width := Aiger.bitWidth <|
+    shared.flatMap (fun entry => #[entry.witness, entry.model]) ++
+      interventions.flatMap (fun entry => #[entry.source, entry.target])
+  let pack (entries : Array (Nat × Nat)) :=
+    Aiger.Packed.encode (2 * width) (entries.map fun (a, b) => Aiger.packPair width a b)
+  { witness := .ofCircuit input.witness, width
+    shared := input.shared.map fun entries =>
+      pack (entries.map fun entry => (entry.witness, entry.model))
+    interventions := input.interventions.map fun entries =>
+      pack (entries.map fun entry => (entry.source, entry.target)) }
+
+end PackedInput
 
 end Obligations
 end MCHammer
