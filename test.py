@@ -3,13 +3,13 @@
 
     python3 test.py                          easy: build and the demos and examples through `mc_hammer`
     python3 test.py --level correctness      build and the suites' correctness checks
-    python3 test.py aiger                    only the named checks, here the AIGER suite
+    python3 test.py ltl                      only the named checks, here the LTL suite
     python3 test.py --list
-    python3 test.py profile --repeat 3 --csv p.csv       per file: time (rIC3's and mc-hammer's own), CPU, peak
+    python3 test.py profile ltl --repeat 3 --csv p.csv   per file: time (rIC3's and mc-hammer's own), CPU, peak
                                        memory, phases, sizes, checker timings; the suites named beside it
     python3 test.py --compare base.csv variant.csv        the tables of two runs
 
-The suite `aiger` has two levels. Easy runs the suite's demo and examples through
+Each suite, `aiger` and `ltl`, has two levels. Easy runs the suite's demo and examples through
 `mc_hammer`. Correctness tests what they do not reach (the readers and rejected inputs, the encoding, the CLI, failing
 closed, sharing). `profile` runs only when named.
 
@@ -32,7 +32,7 @@ from pathlib import Path
 
 # The suites: easy runs each suite's demo and examples.
 DEMOS = {suite: [demo, *sorted(str(p) for p in Path("examples", examples).glob("*.lean"))]
-         for suite, demo, examples in [("aiger", "AigerDemo.lean", "aiger")]}
+         for suite, demo, examples in [("aiger", "AigerDemo.lean", "aiger"), ("ltl", "SmvDemo.lean", "smv")]}
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 # An 8 GB scope without swap; `run`'s capped commands and `scoped` run in one.
 SCOPE_CMD = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G", "-p", "MemorySwapMax=0"]
@@ -57,7 +57,7 @@ def run(*cmd: str | Path, capped: bool = False, ok: tuple[int, ...] = (0,)) -> s
 
 def lean(path: Path, capped: bool = False) -> str:
     """Elaborate a Lean file; every theorem it prints axioms for must use only trusted ones, and every `mc_hammer`
-    call runs rIC3 at most once."""
+    call runs rIC3 at most once per program it proves."""
     out = run("lake", "lean", path, capped=capped)
     if "sorry" in out:
         raise Failed(f"{path} uses sorry")
@@ -65,9 +65,10 @@ def lean(path: Path, capped: bool = False) -> str:
         for axiom in re.split(r"[,\s]+", axioms.strip()):
             if axiom not in ALLOWED_AXIOMS and "._native.mc_hammer.ax" not in axiom:
                 raise Failed(f"{path}: unexpected axiom {axiom}")
-    # The `rIC3` timing lines of one call.
+    # The `rIC3` timing lines of one call: one run per program, or per circuit goal.
     for call in out.split("mc_hammer total:")[:-1]:
-        if len(re.findall(r"^mc_hammer rIC3: ", call, re.M)) > 1:
+        programs = len(re.findall(r"^mc_hammer load program: ", call, re.M))
+        if len(re.findall(r"^mc_hammer rIC3: ", call, re.M)) > max(1, programs):
             raise Failed(f"{path}: an mc_hammer call ran rIC3 more than once")
     return out
 
@@ -124,6 +125,45 @@ def check_aiger(level, tmp, args):
             "theorem safe : c.IsSafe := by mc_hammer", "rIC3 found a counterexample to safety property")
 
 
+def check_ltl(level, tmp, args):
+    """SmvDemo.lean and examples/smv/. Correctness: Lean unit tests (the SMV reader, rejected inputs including CTL, the packed form),
+    a lasso through `X`, a violated invariant of a program written in place (`smv { … }`, braces in comments
+    skipped) and a rejected block, no proof of `Correct` of a program that violates an LTL specification, an
+    unbounded `integer` rejected, and the depth-40 DEFINE chain, exponential without sharing."""
+    if level != "correctness":
+        return run_suite("ltl")
+    run("lake", "exe", "tests", "ltl")
+    # A lasso of period 2 through `X`: the tableau's guesses read back for it are those of the canonical run.
+    lean(lean_file(tmp, "alternate", "def p : Smv.Program := smv {\n  MODULE main\n  VAR b : boolean;\n"
+                   "  ASSIGN init(b) := FALSE; next(b) := !b;\n  LTLSPEC NAME steady := G (b -> X b)\n}\n"
+                   'theorem t : p.Violates (p.spec "steady") := by mc_hammer'))
+    # Written in place: braces nest, and those in comments are skipped.
+    lean(lean_file(tmp, "flip", "def flip : Smv.Program := smv {\n  MODULE main -- }\n  VAR x : boolean; /-- } --/\n"
+                   "  ASSIGN init(x) := {FALSE}; next(x) := !x;\n  INVARSPEC NAME stays := !x\n}\n"
+                   'theorem flipViolates : flip.Violates (flip.spec "stays") := by mc_hammer'))
+    rejects(tmp, "block", "def p : Smv.Program := smv { MODULE main VAR x : }", "expected a type")
+    rejects(tmp, "starve", 'def p : Smv.Program := by load_smv "examples/smv/mutex_starve.smv"\n'
+            "theorem holds : p.Correct := by mc_hammer", "cannot be proved; use `p.Violates")
+    # A program with an unbounded `integer`: no circuit stores it.
+    rejects(tmp, "unbounded", "def p : Smv.Program := smv {\n  MODULE main\n  VAR x : integer;\n"
+            "  ASSIGN init(x) := 0; next(x) := case x < 2 : x + 1; TRUE : 0; esac;\n  INVARSPEC x <= 2\n}\n"
+            "theorem t : p.Correct := by mc_hammer", "has the unbounded type integer")
+    # The DEFINE chain dᵢ := (dᵢ₋₁ & aᵢ) | (!dᵢ₋₁ & bᵢ): a tree of 2⁴⁰ nodes, exponential without sharing.
+    n = 40
+    lines = ["MODULE main", "VAR", "  x : boolean;"]
+    lines += [f"  a{i} : boolean; b{i} : boolean;" for i in range(1, n + 1)]
+    lines += ["DEFINE", "  d0 := x;"]
+    lines += [f"  d{i} := (d{i - 1} & a{i}) | (!d{i - 1} & b{i});" for i in range(1, n + 1)]
+    all_set = " & ".join(f"a{i} & b{i}" for i in range(1, n + 1))
+    lines += ["ASSIGN", "  init(x) := FALSE;", f"  next(x) := d{n};"]
+    lines += [f"INVARSPEC NAME chain := ({all_set}) -> d{n}"]
+    (tmp / "chain.smv").write_text("\n".join(lines) + "\n")
+    lean(lean_file(tmp, "chain", f"""
+def chain : Smv.Program := by load_smv "{(tmp / 'chain.smv').resolve()}"
+theorem chainCorrect : chain.Correct := by mc_hammer
+"""), capped=True)
+
+
 def build_suite(suite: Path) -> set[str]:
     """Dump the model/witness pairs of the examples' proved circuits not yet in `suite`; their names."""
     suite.mkdir(parents=True, exist_ok=True)
@@ -143,7 +183,7 @@ cpu=$(sed -n 's/^usage_usec //p' $cg/cpu.stat); oom=$(sed -n 's/^oom_kill //p' $
 echo "scope rc=$rc cpu_us=$cpu peak=$(cat $cg/memory.peak) oom=$oom" >&2
 [ $rc = 124 ] && echo 1 > $cg/cgroup.kill"""
 # `ric3_s` is the time of rIC3's runs and `own_s` the rest of the wall time, mc-hammer's: Lean's start-up (`startup_s`,
-# the imports alone), `load_aiger` (`load_s`), the goals, and the kernel's type checking (`kernel_s`, from
+# the imports alone), `load_aiger`/`load_smv` (`load_s`), the goals, and the kernel's type checking (`kernel_s`, from
 # Lean's profiler). With `--repeat`, the measures are medians and `wall_min_s`, `wall_max_s` show the spread. The sizes
 # come from the line `mc_hammer sizes:` of each goal (the target's inputs, latches, AND gates; for a certificate the
 # obligation `Aig` gates and the CNF variables, clauses, and LRAT bytes summed over the nine; for a counterexample its
@@ -223,7 +263,7 @@ def profile_lean(workload: str, path: Path, startup: float) -> dict:
     wall time."""
     row = scoped("lake", "lean", path, "--", "-Dprofiler=true", "-Dprofiler.threshold=1")
     phases, goals, runs, goals_s = goal_phases(row["out"])
-    load_s = sum(float(ms) for ms in re.findall(r"^load_aiger: ([\d.]+) ms$", row["out"], re.M)) / 1000
+    load_s = sum(float(ms) for ms in re.findall(r"^load_(?:aiger|smv): ([\d.]+) ms$", row["out"], re.M)) / 1000
     return row | {"workload": workload, "file": path.stem, "goals": goals, "runs": runs, "startup_s": startup,
                   "load_s": load_s, "goals_s": goals_s, "ric3_s": phases.get("rIC3", 0),
                   "kernel_s": profiled(row["out"], "type checking"), **goal_sizes(row["out"]),
@@ -383,6 +423,7 @@ def compare(paths: list[str]) -> None:
 CHECKS = {
     "build": check_build,
     "aiger": check_aiger,
+    "ltl": check_ltl,
     "profile": check_profile,
 }
 OPT_IN = {"profile"}  # only when named
@@ -406,7 +447,7 @@ def main() -> int:
     if args.compare:
         compare(args.compare)
         return 0
-    # Beside `profile`, `aiger` selects the suite it runs on, not a check.
+    # Beside `profile`, `aiger` and `ltl` select the suites they run on, not checks.
     suites = [c for c in args.checks if c in DEMOS and OPT_IN & set(args.checks)]
     args.suites = suites or list(DEMOS)
     checks = [c for c in args.checks if c not in suites]

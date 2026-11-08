@@ -28,7 +28,7 @@ def elapsedSince (started : Nat) : BaseIO Nat :=
 
 /-- Run a pure computation in a task of its own. The elaborating thread counts the allocations of
 its native code against `maxHeartbeats`, and a task's allocations are not counted, so the native
-phases of `mc_hammer` that are large for large circuits run through this. -/
+phases of `mc_hammer` that are large for large programs run through this. -/
 def inTask {α : Type} (compute : Unit → α) : BaseIO α :=
   IO.wait (Task.spawn compute)
 
@@ -70,7 +70,7 @@ private partial def definitionValue? (e : Expr) : MetaM (Option Expr) := do
   let some (.defnInfo info) := (← getEnv).find? name | return none
   return some ((← definitionValue? info.value).getD info.value)
 
-/-- The value of type `type` of the term `e`. A constant that `load_aiger` defined,
+/-- The value of type `type` of the term `e`. A constant that `load_aiger` or `load_smv` defined,
 `decode p` for a quoted packed value `p`, is decoded natively from `p` by `read` (a wrong reading
 fails the compiled checks). Any other term is evaluated with `evalExpr`, which waits until the
 theorems before it in the file are checked. -/

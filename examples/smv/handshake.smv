@@ -1,0 +1,23 @@
+-- A client sends multiplication requests to a server. The server computes each
+-- answer on arrival, multiplying in the other order, and queues up to two until
+-- it answers them in order. The client keeps the answers it expects and checks
+-- every answer it receives.
+MODULE main
+VAR
+  a : 0..255; b : 0..255;  -- the operands of a request (unassigned: free)
+  go : boolean;            -- the client sends a request
+  tick : boolean;          -- the server answers its oldest request
+  n : 0..2;  e0 : 0..65025; e1 : 0..65025;  -- client: answers expected, oldest first
+  m : 0..2;  r0 : 0..65025; r1 : 0..65025;  -- server: answers queued, oldest first
+DEFINE
+  send := go & n < 2;
+  answer := tick & m > 0;
+ASSIGN
+  init(n) := 0;  init(m) := 0;
+  next(n) := case send & !answer : n + 1; answer & !send : n - 1; TRUE : n; esac;
+  next(e0) := case answer & n = 2 : e1; answer | n = 0 : a * b; TRUE : e0; esac;
+  next(e1) := case n = 1 & !answer : a * b; TRUE : e1; esac;
+  next(m) := case send & !answer : m + 1; answer & !send : m - 1; TRUE : m; esac;
+  next(r0) := case answer & m = 2 : r1; answer | m = 0 : b * a; TRUE : r0; esac;
+  next(r1) := case m = 1 & !answer : b * a; TRUE : r1; esac;
+INVARSPEC NAME checked := answer -> r0 = e0

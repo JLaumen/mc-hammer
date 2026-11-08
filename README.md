@@ -1,6 +1,6 @@
 # mc-hammer
 
-mc-hammer proves safety and liveness of AIGER circuits in Lean 4. It runs the rIC3 model checker and re-checks its answer in Lean: a SAFE certificate becomes nine SAT obligations whose LRAT proofs Lean's LRAT checker verifies, and a counterexample is replayed and checked against the circuit. The result is a kernel-checked theorem.
+mc-hammer proves safety and liveness of AIGER circuits and SMV programs in Lean 4. It runs the rIC3 model checker and re-checks its answer in Lean: a SAFE certificate becomes nine SAT obligations whose LRAT proofs Lean's LRAT checker verifies, and a counterexample is replayed and checked against the circuit or program. The result is a kernel-checked theorem.
 
 ## Requirements
 
@@ -14,6 +14,7 @@ mc-hammer proves safety and liveness of AIGER circuits in Lean 4. It runs the rI
 ```sh
 lake build
 lake lean AigerDemo.lean     # circuits: IsSafe, IsLive, IsUnsafe, IsNotLive
+lake lean SmvDemo.lean       # programs: Correct, Incorrect, Satisfies, Violates (Peterson's mutual exclusion)
 ```
 
 `examples/aiger` has the demo's circuits: a safe one (`philosophers.aag`, two dining philosophers), a live one (`arbiter.aag`, a two-client arbiter with two justice properties and a fairness constraint), and a counterexample of each (`arbiter_unsafe.aag`, `philosophers_naive.aag`).
@@ -28,15 +29,24 @@ open MCHammer
 
 def c : Aiger.Circuit := by load_aiger "model.aag"        -- ASCII or binary AIGER
 theorem t : c.IsSafe ∧ c.IsLive := by mc_hammer
+
+def P : Smv.Program := by load_smv "model.smv"
+def Q : Smv.Program := smv {                               -- or SMV written in place
+  MODULE main
+  VAR x : boolean;
+  ASSIGN init(x) := FALSE; next(x) := !x;
+}
+theorem u : P.Correct := by mc_hammer
+theorem v : P.Violates (P.spec "name") := by mc_hammer
 ```
 
-Circuit goals: `IsSafe`, `IsLive`, `IsSafe ∧ IsLive`, `IsUnsafe` (`¬ IsSafe`), `IsNotLive` (`¬ IsLive`).
+Circuit goals: `IsSafe`, `IsLive`, `IsSafe ∧ IsLive`, `IsUnsafe` (`¬ IsSafe`), `IsNotLive` (`¬ IsLive`). Program goals: `Correct`, `Incorrect` (`¬ Correct`), and for one specification `Satisfies` and `Violates` (`¬ Satisfies`).
 
 The command line checks a Certifaiger witness outside Lean: `lake exe mc-hammer model.aig witness.aig` checks that certificate and proves the model safe and live. `--unsafe` checks only the nine obligations, and `--dump` writes their CNFs (`--help` lists all options). Witness metadata (`<`/`=` symbol annotations, `MAPPING`/`INTERVENTION` comment blocks) is read the way Certifaiger reads it.
 
 ## What `mc_hammer` does
 
-A goal becomes either a kernel-checked theorem, whose compiled checks are axioms of `nativeEqTrue` (Trust), or an error. Any other goal shape, or a target without a circuit, is an error that lists the supported goals.
+A goal becomes either a kernel-checked theorem, whose compiled checks are axioms of `nativeEqTrue` (Trust), or an error. Any other goal shape, or a target without a circuit or program, is an error that lists the supported goals.
 
 | Input | Result |
 |---|---|
@@ -44,30 +54,44 @@ A goal becomes either a kernel-checked theorem, whose compiled checks are axioms
 | Certificate rejected or ineligible (validation, eligibility, LRAT) | error `mc-hammer rejected the certificate: …` |
 | `IsSafe` (`IsLive`) of a circuit without safety (justice) properties | proved vacuously without running rIC3; an info message says so |
 | `IsUnsafe`/`IsNotLive` of such a circuit | error: vacuously safe (live) |
-| Goal opposite to rIC3's verdict | error naming the goal to prove instead: for `IsSafe`/`IsLive`, the trace and the refutation that verifies it; for `IsUnsafe`/`IsNotLive`, the goal that verifies the certificate |
+| Goal opposite to rIC3's verdict | error naming the goal to prove instead: for `IsSafe`/`IsLive`/`Satisfies`/`Correct`, the trace and the refutation that verifies it; for `IsUnsafe`/`IsNotLive`/`Violates`/`Incorrect`, the goal that verifies the certificate |
 | rIC3 or CaDiCaL missing, crashing, or answering unknown, or a trace that the replay or the check rejects | error; no theorem |
-| Syntax error in the AIGER file | `load_aiger` error, no definition |
+| `P.Correct`/`P.Satisfies s`, all specifications decided and holding | proved; a program without specifications is vacuously correct (info message) |
+| `P.Incorrect`/`P.Violates s`, a counterexample found | proved; the counterexample is checked against the program |
+| `P.Incorrect` of a program without specifications | error: vacuously correct |
+| `P.Satisfies s` where `s` is not a specification of `P` | error listing the specifications |
+| A program with an `integer` variable | `mc_hammer` error: no circuit stores an unbounded integer |
+| CTL specification (`SPEC`, `CTLSPEC`, or a CTL operator in `LTLSPEC`) | `load_smv` error: "CTL specifications are not supported" |
+| Syntax, type, or assignment error in the SMV or AIGER file | `load_smv`/`smv { … }`/`load_aiger` error, no definition |
+
+### Supported SMV
+
+A `MODULE main` and the modules it instantiates (`x : M(a, b)` in `VAR`, flattened as NuSMV does), with `boolean`, range `a..b`, enumeration, and `integer` variables, `VAR`, `IVAR`, `DEFINE`, `CONSTANTS`, `ASSIGN`, `INIT`, `INVAR`, `TRANS`, `FAIRNESS`/`JUSTICE`, `INVARSPEC`, and `LTLSPEC` (future operators; `next(x)` reads the next state, as `X`). Expressions: Boolean operators, comparisons, `+ - * / mod`, `in`, `union`, `?:`, `case`, `toint`, `abs`, `max`, `min`, `count`. The parser rejects what NuSMV 2.7 rejects for syntax, types, and the assignment and input rules.
+
+Not supported: words, arrays, `process`, `FROZENVAR`, `MDEFINE`, `COMPASSION`, past LTL, CTL, PSL, `COMPUTE`, specifications `IN` a module, and enumerations mixing integers and symbolic constants. NuSMV's runtime errors (out-of-type assignment, non-exhaustive `case`, division by zero) are not rejected: the semantics drops the states and steps where they occur, and division by zero gives `0` (`mod` by zero gives the dividend).
 
 ## Optimizations
 
 Each was kept after an ablation, judged on time, then peak memory, then generated circuit sizes, then code size.
 
 - **Certificates**: rIC3 writes the model's own gates into its certificates, which gate hashing merges with the model; the nine obligations share one hashed, constant-folding AND graph; the CNF encoding recognizes ITE and XOR gates and conjunction runs, keeps each root's cone of influence, uses Plaisted–Greenbaum polarity and dense numbering; the nine CNFs are solved and their proofs checked concurrently, each proof held only trimmed and serialized; vacuous goals skip rIC3.
+- **Programs**: a `G a →` shared by the LTL specifications becomes `INVAR a`; definitions have no value where an invariant `x != c` or another definition rules the next state out (RERS's `error` outputs), and a side without a value takes the other's bits; a name that groups a table has its values renumbered so that alike rows get adjacent codes; definitions are split by name, inputs first, restricting nested rows, until no row has a value, and branches without a value on either side are dropped; walks visit shared subexpressions once (pointer-keyed tables) and run as compiled implementations proved equal to their definitions; small cases are folded; the invariant and LTL specifications of a program share one rIC3 run; LTL specifications `G a → G b` are checked as invariants with a monitor of `a`, a trace completed to a lasso by a second, small rIC3 run.
 - **rIC3**: `general` checks several acceptance budgets at once, one IC3 worker each, and without fairness each justice group alone beside all groups together, merging the groups' certificates; the liveness portfolio runs `general` beside `rlive` and `l2s`.
-- **Counterexamples**: checked natively, the trace on a trie of bit columns.
-- **Tactic layer**: circuits are quoted packed; native phases run in tasks, outside `maxHeartbeats`.
+- **Counterexamples**: checked natively, a circuit's trace on a trie of bit columns, a program's evaluating shared subexpressions once.
+- **Tactic layer**: circuits and programs are quoted packed, a program's expressions as node tables that decode to shared objects; native phases run in tasks, outside `maxHeartbeats`.
+- **Parsers**: parallel lexing, operator tables, literal hot tokens, an interner keyed by an in-place hash.
 
 ## Trust
 
-rIC3, CaDiCaL, the parsers, the packing encoders, and the readers of quoted terms are untrusted; a theorem rests on the specifications (`MCHammer/Aiger/Semantics.lean`), Lean's kernel, and the compiled checks, axioms of Lean's `nativeEqTrue` (the machinery of `native_decide`) that `#print axioms` lists. `ASSURANCE.md` gives the argument.
+rIC3, CaDiCaL, the parsers, the packing encoders, and the readers of quoted terms are untrusted; a theorem rests on the specifications (`MCHammer/Aiger/Semantics.lean`, `MCHammer/Smv/Semantics.lean`), Lean's kernel, and the compiled checks, axioms of Lean's `nativeEqTrue` (the machinery of `native_decide`) that `#print axioms` lists. `ASSURANCE.md` gives the argument.
 
 ## Development
 
-`python3 test.py` runs the checks (`--list` shows them). The suite `aiger` has two levels. Easy, the default, runs the suite's demo and examples through `mc_hammer`. Correctness (`--level correctness`) tests what easy does not reach: the Lean unit tests (`lake exe tests aiger`: the reader and the inputs it rejects, the packed form of circuits, `Aig` builders, the CNF encoding against CaDiCaL, checker input and small certificates), the `mc-hammer` CLI (accepts rIC3 certificates, rejects a mismatched witness), and `mc_hammer` failing closed on an unsafe circuit. The demo and examples run in an 8 GB, 900 s systemd scope where `systemd-run` exists.
+`python3 test.py` runs the checks (`--list` shows them). Each suite, `aiger` and `ltl` (naming one selects it), has two levels. Easy, the default, runs the suite's demo and examples through `mc_hammer`. Correctness (`--level correctness`) tests what easy does not reach: the Lean unit tests (`lake exe tests aiger|ltl`: the readers and the inputs they reject, the packed forms of circuits and programs, `Aig` builders and `Smv/Bits` expressions, the CNF encoding against CaDiCaL, checker input and small certificates), the `mc-hammer` CLI (accepts rIC3 certificates, rejects a mismatched witness), `mc_hammer` failing closed (an unsafe circuit, a violated LTL specification), and the depth-40 DEFINE chain (sharing). The demos, examples, and the chain run in an 8 GB, 900 s systemd scope where `systemd-run` exists.
 
-`load_aiger` and `mc_hammer` print the time of each phase and the sizes of the target, of rIC3's answer, and of the proof term. `python3 test.py profile` measures the demos and examples with them (`--repeat N` for medians, `--csv` for a table) and times the checker alone on rIC3's certificates of the example circuits; `--compare` compares two such tables. `lake exe tests sizes FILE…` prints the generated sizes of circuits.
+`load_aiger`, `load_smv`, and `mc_hammer` print the time of each phase and the sizes of the target, of rIC3's answer, and of the proof term. `python3 test.py profile` measures the demos and examples with them (`--repeat N` for medians, `--csv` for a table) and times the checker alone on rIC3's certificates of the example circuits; `--compare` compares two such tables. `lake exe tests sizes FILE…` prints the generated sizes of programs and circuits.
 
-The library is `MCHammer/`: `Aiger/` (circuits, reader, semantics), `Aig` and `Cnf` (AND graphs and their proved CNF encoding), `Obligations/` and `Checker` (the nine certificate obligations and their soundness), `LRAT` and `Solver` (CaDiCaL and LRAT checking), `Counterexample/` (traces and their checks), and `ModelCheck/` with `ModelCheck.lean` (the tactics). `Main.lean` is the CLI, `MCHammer/Tests/` the Lean unit tests.
+The library is `MCHammer/`: `Aiger/` (circuits, reader, semantics), `Aig` and `Cnf` (AND graphs and their proved CNF encoding), `Obligations/` and `Checker` (the nine certificate obligations and their soundness), `LRAT` and `Solver` (CaDiCaL and LRAT checking), `Counterexample/` (traces and their checks), `Smv/` (the SMV language, its semantics, and the verified translation to circuits), and `ModelCheck/` with `ModelCheck.lean` (the tactics). `Main.lean` is the CLI, `MCHammer/Tests/` the Lean unit tests.
 
 ## License
 
