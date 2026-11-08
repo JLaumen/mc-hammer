@@ -10,8 +10,9 @@ import MCHammer.Counterexample.Quote
 (`solveCertificate`, `buildSafeProof`); `c.IsUnsafe` or `¬ c.IsSafe`, and `c.IsNotLive` or
 `¬ c.IsLive`, from an rIC3 counterexample, for liveness a lasso, that mc-hammer replays and checks
 (`Violation`). `IsSafe` for a circuit without safety properties and `IsLive` for one without
-justice properties hold vacuously, without rIC3. The functions here take a `Target`: the
-circuit's term and its value, built together.
+justice properties hold vacuously, without rIC3. The circuits of programs are decided the same
+way (`ModelCheck/System`), so the functions here take a `Target`:
+the circuit's term and its value, built together.
 
 `solveCertificate` runs `Checker.prepare` on `PackedInput.decode model packed` to give CaDiCaL its
 CNFs, and `buildSafeProof` proves `Checker.checkProofs` of the same input and CaDiCaL's proofs by
@@ -134,23 +135,43 @@ private def circuitRefuted (circuit : Aiger.Circuit) (name claim : String)
 
 /-! ## Vacuous goals -/
 
-/-- The proposition `(field e).isEmpty = value`. -/
-private def isEmptyEq (field : Name) (e : Expr) (value : Bool) : MetaM Expr := do
-  mkEq (← mkAppM ``Array.isEmpty #[← mkAppM field #[e]]) (toExpr value)
+/-- The program `P` of a circuit term `Smv.toAiger P`, if it is one. Facts about such a circuit
+that the proofs need are derived from facts about `P`, so that the kernel never evaluates the
+translation. -/
+private def programOf? (circuitExpr : Expr) : Option Expr :=
+  if circuitExpr.isAppOfArity ``Smv.toAiger 1 then some circuitExpr.appArg! else none
+
+/-- The proposition `isEmpty (field e) = value`, for `isEmpty` that of `List` or `Array`. -/
+private def isEmptyEq (isEmpty field : Name) (e : Expr) (value : Bool) : MetaM Expr := do
+  mkEq (← mkAppM isEmpty #[← mkAppM field #[e]]) (toExpr value)
 
 /-- A proof of `circuitExpr.IsSafe` (`safety = true`) for a circuit without safety properties,
 or of `circuitExpr.IsLive` for one without justice properties. -/
 private def vacuousProof (safety : Bool) (circuitExpr : Expr) : MetaM Expr := do
-  let (lemma, field) := if safety then
-      (``Aiger.Circuit.isSafe_of_safetyProperties_isEmpty, ``Aiger.Circuit.safetyProperties)
-    else (``Aiger.Circuit.isLive_of_justice_isEmpty, ``Aiger.Circuit.justice)
-  mkAppM lemma #[← mkDecideProof (← isEmptyEq field circuitExpr true)]
+  let (lemma, field, ofProgram, specs) := if safety then
+      (``Aiger.Circuit.isSafe_of_safetyProperties_isEmpty, ``Aiger.Circuit.safetyProperties,
+        ``Smv.Program.safetyProperties_isEmpty, ``Smv.Program.invarSpecs)
+    else (``Aiger.Circuit.isLive_of_justice_isEmpty, ``Aiger.Circuit.justice,
+        ``Smv.Program.justice_isEmpty, ``Smv.Program.ltlSpecs)
+  let empty ← match programOf? circuitExpr with
+    | some P => do
+        let empty ← mkDecideProof (← isEmptyEq ``List.isEmpty specs P true)
+        mkEqTrans (mkApp (mkConst ofProgram) P) empty
+    | none => mkDecideProof (← isEmptyEq ``Array.isEmpty field circuitExpr true)
+  mkAppM lemma #[empty]
 
 /-- A proof that the circuit keeps its safety properties in its safety part: it has bad literals,
 or no justice properties. -/
 private def keepsProof (circuitExpr : Expr) : MetaM Expr := do
-  mkDecideProof (← mkAppM ``Or #[← isEmptyEq ``Aiger.Circuit.bad circuitExpr false,
-    ← isEmptyEq ``Aiger.Circuit.justice circuitExpr true])
+  match programOf? circuitExpr with
+  | some P =>
+      let prop ← mkAppM ``Or #[← isEmptyEq ``List.isEmpty ``Smv.Program.invarSpecs P false,
+        ← isEmptyEq ``List.isEmpty ``Smv.Program.ltlSpecs P true]
+      return mkApp2 (mkConst ``Smv.Program.keeps_of) P (← mkDecideProof prop)
+  | none =>
+      mkDecideProof (← mkAppM ``Or #[
+        ← isEmptyEq ``Array.isEmpty ``Aiger.Circuit.bad circuitExpr false,
+        ← isEmptyEq ``Array.isEmpty ``Aiger.Circuit.justice circuitExpr true])
 
 /-!
 ## Runs
@@ -344,7 +365,7 @@ circuit satisfies vacuously are proved without rIC3. -/
 def proveCircuitGoal (target : Expr) : MetaM (Expr × Timings) := do
   let started ← IO.monoNanosNow
   let some circuitExpr ← findCircuit? target
-    | throwError "mc_hammer could not find an Aiger.Circuit in the theorem target"
+    | throwError "mc_hammer could not find an Aiger.Circuit or a program in the theorem target"
   let circuit ← loadedValue ``Aiger.Circuit ``Aiger.PackedCircuit.decode
     (Aiger.unquotePackedCircuit? · |>.map (·.decode)) circuitExpr
   let t : Target := ⟨circuitExpr, circuit⟩
@@ -371,7 +392,8 @@ def proveCircuitGoal (target : Expr) : MetaM (Expr × Timings) := do
     else if refutes ``Aiger.Circuit.IsUnsafe ``Aiger.Circuit.IsSafe then proveRefuted true t name
     else throwError "mc_hammer supports the goals `c.IsSafe`, `c.IsLive`, \
       `c.IsSafe ∧ c.IsLive`, `c.IsUnsafe`, `¬ c.IsSafe`, `c.IsNotLive`, and `¬ c.IsLive` \
-      for a circuit `c`"
+      for a circuit `c`; `P.Correct`, `P.Incorrect`, `¬ P.Correct`, `P.Satisfies s`, \
+      `P.Violates s`, and `¬ P.Satisfies s` for a program `P`"
   return (proof, timings ++ more)
 
 end MCHammer

@@ -12,7 +12,7 @@ public import Std.Data.HashMap
 variable `base + 1 + k`, as in a binary AIGER file. `mkAnd` is the only gate constructor. It
 folds constants, `x ∧ x`, and `x ∧ ¬x`, orders its operands, and returns the gate already built
 for the same operands: `table` names it, and `mkAnd` checks the gate it names before sharing it.
-`mkOr`, `mkXor`, `mkIte`, `allOf`, `anyOf`, and `all` derive from it.
+`mkOr`, `mkXor`, `mkIte`, `allOf`, `anyOf`, `all`, and `any` derive from it.
 
 A valuation is `Sound` for an `Aig` when it satisfies every gate. Builders are `StateM Aig`
 functions with one lemma each, a `Means`: they keep `base`, and a valuation sound for the result
@@ -208,6 +208,14 @@ theorem all_means {σ : Nat → Bool} {xs : List Nat} :
     Means σ (all xs) fun r => Lit.eval σ r = xs.all (Lit.eval σ) :=
   allOf_means fun _ _ => .pure rfl
 
+/-- The disjunction of `xs`, from the last literal (the most significant bit of a number), as
+`eqBits` (`Aig/Arith`) compares them. -/
+def any (xs : List Nat) : StateM Aig Nat := anyOf xs.reverse pure
+
+theorem any_means {σ : Nat → Bool} {xs : List Nat} :
+    Means σ (any xs) fun r => Lit.eval σ r = xs.any (Lit.eval σ) :=
+  (anyOf_means fun _ _ => .pure rfl).imp fun _ h => by rw [h, List.any_reverse]
+
 /-! ## Lists of results -/
 
 /-- `P` relates the elements of two lists in order. -/
@@ -281,6 +289,10 @@ theorem extend_atom (aig : Aig) (atoms : Nat → Bool) {v : Nat} (h : v ≤ aig.
     aig.extend atoms v = atoms v := by
   rw [extend, ite_eq_left h]
 
+private theorem extend_beyond (aig : Aig) (atoms : Nat → Bool) {v : Nat}
+    (h : aig.base + aig.gates.size < v) : aig.extend atoms v = false := by
+  rw [extend, ite_eq_right (by omega), Array.getElem?_eq_none (by omega)]
+
 theorem extend_sound {aig : Aig} (h : aig.ordered = true) (atoms : Nat → Bool) :
     aig.Sound (aig.extend atoms) := by
   intro k hk
@@ -289,6 +301,10 @@ theorem extend_sound {aig : Aig} (h : aig.ordered = true) (atoms : Nat → Bool)
   rw [extend, ite_eq_right (by omega)]
   simp only [show aig.base + 1 + k - (aig.base + 1) = k by omega, Array.getElem?_eq_getElem hk]
   congr 1 <;> apply eval_congr <;> rw [ite_eq_left (by omega)]
+
+/-- The gates as the AND gates of a circuit: gate `k` defines variable `aig.base + 1 + k`. -/
+def andGates (aig : Aig) : Array AndGate :=
+  aig.gates.mapIdx fun k g => ⟨2 * (aig.base + 1 + k), g.1, g.2⟩
 
 end Aig
 
@@ -357,6 +373,29 @@ theorem getLsbD_pack {c : Circuit} {f : Nat → Bool} {v : Nat} (h : v ≤ c.max
 private theorem evalAt_pack {c : Circuit} {f : Nat → Bool} {l : Lit} (h : l / 2 ≤ c.maxVar) :
     Lit.evalAt (c.pack f) l = Lit.eval f l := by
   simp only [Lit.evalAt, Lit.eval, Lit.var, getLsbD_pack h]; rfl
+
+/-- In the state of the values of `aig.extend atoms`, of a circuit whose variables end with the
+gates of `aig`, a literal has its value in the extension, beyond the variables as well. -/
+theorem evalAt_pack_extend {c : Circuit} {aig : Aig} (hmax : c.maxVar = aig.base + aig.gates.size)
+    (atoms : Nat → Bool) (l : Lit) :
+    Lit.evalAt (c.pack (aig.extend atoms)) l = Lit.eval (aig.extend atoms) l := by
+  by_cases hl : l / 2 ≤ c.maxVar
+  · exact evalAt_pack hl
+  · unfold Lit at *
+    simp only [Lit.evalAt, Lit.eval, Lit.var]
+    rw [BitVec.getLsbD_of_ge _ _ (by omega), Aig.extend_beyond _ _ (by omega)]
+
+/-- That state is combinational when the AND gates of the circuit are those of an ordered `aig`. -/
+theorem combinationalAt_pack_extend {c : Circuit} {aig : Aig}
+    (hmax : c.maxVar = aig.base + aig.gates.size) (hands : c.ands = aig.andGates)
+    (hord : aig.ordered = true) (atoms : Nat → Bool) :
+    c.CombinationalAt (c.pack (aig.extend atoms)) := by
+  intro gate hg
+  simp only [hands, Aig.andGates, Array.mem_mapIdx] at hg
+  obtain ⟨i, hi, rfl⟩ := hg
+  simp only [evalAt_pack_extend hmax]
+  rw [Lit.eval_two_mul (by omega)]
+  exact Aig.extend_sound hord _ i hi
 
 /-- `c` as an `Aig` whose atoms are its inputs and latches, in binary order; the gate of a
 variable `v` with `fix v = some b` is the constant `b`. -/

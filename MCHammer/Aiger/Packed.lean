@@ -14,8 +14,8 @@ of one `Nat` literal. Such a term is small and compiles quickly.
 
 `decode` is the meaning of a packed value; the encoder `ofCircuit` is
 untrusted, like the parser: a theorem is about the circuit that its term
-decodes to. A unit test checks that it decodes back. The
-certificate metadata (`Obligations/Input`) reuses `encode` and the field helpers.
+decodes to. A unit test checks that it decodes back. `Smv/Packed` and the
+certificate metadata (`Obligations/Input`) reuse `encode` and the field helpers.
 -/
 
 namespace MCHammer

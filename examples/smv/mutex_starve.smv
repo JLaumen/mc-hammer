@@ -1,0 +1,35 @@
+-- Peterson's protocol (SmvDemo.lean) without the `turn` variable: a process enters when the
+-- other has no request. Mutual exclusion holds, but both processes can wait forever.
+MODULE main
+IVAR sel : boolean;
+VAR
+  p0 : proc(p1.flag, !sel);
+  p1 : proc(p0.flag, sel);
+FAIRNESS sel
+FAIRNESS !sel
+INVARSPEC NAME mutual_exclusion := !(p0.state = crit & p1.state = crit)
+LTLSPEC NAME no_starvation0 := G (p0.state = req -> F p0.state = crit)
+LTLSPEC NAME no_starvation1 := G (p1.state = req -> F p1.state = crit)
+LTLSPEC NAME exclusive_until_exit :=
+  G (p0.state = crit -> X (p1.state != crit U p0.state != crit))
+
+MODULE proc(other, move)
+VAR
+  state : {idle, req, wait, crit};
+  flag : boolean;
+ASSIGN
+  init(state) := idle;
+  next(state) := case
+      !move : state;
+      state = idle : {idle, req};
+      state = req : wait;
+      state = wait & !other : crit;
+      state = crit : idle;
+      TRUE : state;
+    esac;
+  init(flag) := FALSE;
+  next(flag) := case
+      move & state = idle : next(state) = req;
+      move & state = crit : FALSE;
+      TRUE : flag;
+    esac;

@@ -2,8 +2,9 @@ import MCHammer
 
 /-! # Encoding tests
 
-`Aig` folding and sharing, the shapes of the CNFs of `Cnf` and their dense numbering, and every
-case checked for every input assignment against CaDiCaL. -/
+`Aig` folding and sharing, expressions on an `Aig` (`Smv.Bits`) under every assignment, the shapes
+of the CNFs of `Cnf` and their dense numbering, and every case checked for every input assignment
+against CaDiCaL. -/
 
 namespace MCHammer.Tests.Encoding
 
@@ -141,6 +142,82 @@ private def mixedTests : Array Case :=
       pure #[← mkAnd (← mkXor (neg xs[0]!) xs[1]!)
         (← mkIte (neg xs[0]!) (neg xs[1]!) (neg xs[2]!))])]
 
+section Expressions
+
+open MCHammer.Smv (Expr SVal Enc)
+
+/-- Names `0` (`-3..4`), `1` (Boolean), and `2` (`0..7`), stored in atoms `1 … 7`. -/
+private def env : Smv.Name → SVal
+  | 0 => ⟨-3, [2, 4, 6]⟩
+  | 1 => ⟨0, [8]⟩
+  | _ => ⟨0, [10, 12, 14]⟩
+
+private def x : Expr := .var 0
+private def y : Expr := .var 1
+private def z : Expr := .var 2
+
+/-- Every operator, with constant and symbolic operands. -/
+private def exprs : List Expr :=
+  [.bin .add x z, .bin .sub x z, .bin .mul x z, .bin .div x z, .bin .mod x z,
+    .bin .mul x (.const (-3)), .bin .div x (.const 2), .bin .mod (.const 7) x, .bin .div z x,
+    .bin .lt x z, .bin .le z x, .bin .eq x (.const (-2)), .bin .eq (.bin .add x (.const 3)) z,
+    .bin .lt (.const 5) z, .un .not y, .un .not x, .un .neg x, .bin .and y (.bin .lt x z),
+    .bin .or y x, .bin .xor y (.bin .eq x z), .bin .implies x y, .bin .iff y z,
+    .ite (.bin .lt x (.const 0)) (.bin .mul x x) (.bin .sub z (.const 7)),
+    .ite y (.const 3) (.const (-2)), .bin .add (.const 5) (.const (-9))]
+
+/-- A table defining name `3` that tests `x` against constants. -/
+private def table : Expr :=
+  .ite (.bin .eq x (.const (-3))) (.bin .eq (.next 3) (.const 1))
+    (.ite (.bin .and y (.bin .eq x (.const 2))) (.bin .eq (.next 3) z)
+      (.ite (.bin .eq (.const 0) x) (.bin .lt (.next 3) (.next 3))
+        (.ite y (.bin .eq (.next 3) x) (.bin .eq (.next 3) (.const 0)))))
+
+/-- The value and fit of `r` in `enc` agree with the optional value `o`. -/
+private def encodes (enc : Enc) (vs : Array Bool) (o : Option Int) (r : List Nat × Nat) : Bool :=
+  let σ := fun i => vs[i]!
+  let ok := Aiger.Lit.eval σ r.2
+  r.1.length == enc.width && match o with
+  | some v => ok == decide (enc.lo ≤ v ∧ v < enc.lo + 2 ^ enc.width) &&
+      (!ok || enc.lo + bitsVal σ r.1 == v)
+  | none => !ok
+
+/-- Values, truths, codes, and split definitions under every assignment of the names, and a
+chain of shared subexpressions translated and simplified once per node. -/
+private def exprTests : IO Unit := do
+  let enc : Enc := ⟨-1, 2⟩
+  let build : StateM Aig
+      (List (SVal × Nat × (List Nat × Nat)) × (List Nat × Nat) × (List Nat × Nat)) := do
+    let vals ← exprs.mapM fun e => do
+      return (← e.mkVal env env, ← e.mkLit env env, ← e.mkCode enc env env)
+    let split ← table.mkSplitCode ⟨-3, 3⟩ env env [0, 2]
+    let whole ← table.mkDefCode ⟨-3, 3⟩ env env
+    return (vals, split, whole)
+  let ((vals, split, whole), aig) := build { base := 7 }
+  require aig.ordered "expression gates not ordered"
+  for mask in [:2 ^ 7] do
+    let vs := values aig fun v => mask.testBit (v - 1)
+    let σ := fun i => vs[i]!
+    let s : Smv.State := fun n => (env n).eval σ
+    for (e, (v, l, c)) in exprs.zip vals do
+      let expected := e.eval s s
+      require (v.eval σ == expected && Aiger.Lit.eval σ l == Smv.truth expected &&
+        encodes enc vs (some expected) c) s!"{repr e}: wrong under assignment {mask}"
+    let o := table.defValue s s
+    require (encodes ⟨-3, 3⟩ vs o split && encodes ⟨-3, 3⟩ vs o whole)
+      s!"table: wrong under assignment {mask}"
+  let chain := (List.range 200).foldl (fun e _ =>
+    .bin .or (.bin .and e y) (.bin .and (.un .not e) (.bin .lt x z))) x
+  let (_, aig) := chain.mkVal env env { base := 7 }
+  require (aig.gates.size < 2000) s!"shared chain: {aig.gates.size} gates"
+  let fixed := chain.simplify (fun n => if n = 1 then some (.const 1) else none) fun _ => none
+  for mask in [:2 ^ 7] do
+    let s : Smv.State := fun n => (env n).eval fun v => mask.testBit (v - 1)
+    require (fixed.eval s s == chain.eval (fun n => if n = 1 then 1 else s n) s)
+      s!"shared chain simplified wrong under assignment {mask}"
+
+end Expressions
+
 /-- Every root of `test` and its negation under every input assignment: UNSAT exactly when the
 root is true. -/
 private def checkCase (config : SolverConfig) (test : Case) : IO Nat := do
@@ -166,6 +243,7 @@ private def checkCase (config : SolverConfig) (test : Case) : IO Nat := do
 
 def run : IO Unit := do
   builderTests
+  exprTests
   let sparse : CNF Nat :=
     ⟨#[.ofLiterals [(10000, true)], .ofLiterals [(10000, false), (99999, true)]]⟩
   require ((Cnf.compact sparse 100000).1.clauses.map (·.literals) ==
