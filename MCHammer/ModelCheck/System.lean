@@ -63,6 +63,78 @@ private def specValue (programExpr : Expr) (program : Smv.Program) (e : Expr) :
     if let .lit (.strVal name) := e.appArg! then return program.spec name
   unsafe evalExpr Smv.Spec (mkConst ``Smv.Spec) e
 
+open Smv.Program in
+/-- Each kind of fact proved apart (`P.Initially c`, …), with the constraint that it adds to a
+program that covers `P` and the lemma that this one covers `P` too. -/
+private def facts : List (Name × Name × Name) :=
+  [(``Initially, ``constrainInit, ``Covers.constrainInit),
+    (``Invariant, ``constrainInvar, ``Covers.constrainInvar),
+    (``StepInvariant, ``constrainTrans, ``Covers.constrainTrans),
+    (``InfinitelyOften, ``constrainFairness, ``Covers.constrainFairness)]
+
+/-- A goal `P.Correct` with hypotheses `P.Satisfies s` and facts `P.Initially c`, `P.Invariant c`,
+`P.StepInvariant c`, `P.InfinitelyOften c` (`c` closed) as the goal `(Q.without S).Correct`, for
+`S` the satisfied specifications and `Q` the program `P` with each fact's `c` as a constraint, and
+the proof of the original goal from a proof of it (`Smv.Program.correct_of_covers`). A satisfied
+invariant `p` is also the fact `P.Invariant p`, and a satisfied `G F c` the fact
+`P.InfinitelyOften c`. -/
+def assumedGoal (goal : ProgramGoal) : MetaM (ProgramGoal × (Expr → Expr)) := do
+  unless goal.correct && goal.spec.isNone do return (goal, id)
+  let P := goal.program
+  let mut hyps := #[]
+  let mut satisfied := #[]
+  for d in ← getLCtx do
+    let type ← instantiateMVars d.type
+    match_expr type with
+    | Smv.Program.Satisfies P' s => if P' == P then satisfied := satisfied.push (s, d.toExpr)
+    | _ => hyps := hyps.push (d.toExpr, type)
+  unless satisfied.isEmpty do
+    let program ← programValue P
+    for (s, h) in satisfied do
+      let fact? := match ← specValue P program s with
+        | .invar i => some (``Smv.Program.invariant_of_satisfies, i)
+        | .ltl j => if let some (.always (.eventually (.atom _))) := program.ltlSpecs[j]? then
+            some (``Smv.Program.infinitelyOften_of_satisfies, j) else none
+      if let some (lemma, i) := fact? then
+        let h := mkAppN (mkConst lemma) #[P, toExpr i, h]
+        hyps := hyps.push (h, ← inferType h)
+  let mut program := P
+  let mut covers := mkApp (mkConst ``Smv.Program.covers_refl) P
+  for (h, type) in hyps do
+    let some (_, constrain, lemma) := facts.find? (type.isAppOfArity ·.1 2) | continue
+    let c := type.appArg!
+    unless type.appFn!.appArg! == P && !c.hasFVar && !c.hasLooseBVars do continue
+    covers := mkAppN (mkConst lemma) #[P, program, c, covers, h]
+    program := mkApp2 (mkConst constrain) program c
+  if satisfied.isEmpty && program == P then return (goal, id)
+  -- `S` and a proof of `∀ s ∈ S, P.Satisfies s`.
+  let (spec, sat) := (mkConst ``Smv.Spec, mkApp (mkConst ``Smv.Program.Satisfies) P)
+  let nil := (← mkListLit spec [], mkApp2 (mkConst ``List.forall_mem_nil [.zero]) spec sat)
+  let (S, hs) ← satisfied.foldrM (init := nil) fun (s, h) (S, hs) =>
+    return (← mkAppM ``List.cons #[s, S], ← mkAppM ``Iff.mpr
+      #[← mkAppOptM ``List.forall_mem_cons #[spec, sat, s, S], ← mkAppM ``And.intro #[h, hs]])
+  return ({ goal with program := mkApp2 (mkConst ``Smv.Program.without) program S }, fun proof =>
+    mkAppN (mkConst ``Smv.Program.correct_of_covers) #[P, program, S, covers, hs, proof])
+
+/-- `smv_valid`: the goal `P.Satisfies s`, for an invariant specification `s` of `P` with
+expression `p`, from the new goal `∀ s, P.Typed s → p.holdsAt s = true`
+(`Smv.Program.satisfies_of_valid`). The kernel checks that `p` is the specification. -/
+def validGoal (goal : MVarId) : MetaM MVarId := do
+  let some ⟨P, some specExpr, true⟩ :=
+      programGoal? (← instantiateMVars (← goal.getType)).consumeMData
+    | throwError "smv_valid: the goal is not `P.Satisfies s` for a program `P`"
+  let program ← programValue P
+  let .invar i ← specValue P program specExpr
+    | throwError "smv_valid: `{specExpr}` is not an invariant specification"
+  let some p := program.invarSpecs[i]?
+    | throwError "smv_valid: `{specExpr}` is not a specification of `{P}`"
+  let p := toExpr p
+  let hp ← mkEqRefl (mkApp2 (mkConst ``Option.some [.zero]) (mkConst ``Smv.Expr) p)
+  let lemma := mkAppN (mkConst ``Smv.Program.satisfies_of_valid) #[P, toExpr i, p, hp]
+  let valid ← mkFreshExprSyntheticOpaqueMVar (← inferType lemma).bindingDomain!
+  goal.assign (mkApp lemma valid)
+  return valid.mvarId!
+
 /-! ## Counterexamples -/
 
 /-- The values of `names` in the states of a trace of the circuit whose layout is `lay`. -/
@@ -232,6 +304,10 @@ private def proveCorrect (c : Context) : MetaM (Expr × Timings) := do
   let {goal, program, shown, spec?, loading} := c
   if c.generic && program.specs.isEmpty then
     logInfo m!"mc_hammer: `{shown}` has no specifications, so `{shown}.Correct` holds vacuously"
+  -- Every specification is proved apart, so `TRUE`: no rIC3 run.
+  if c.generic && !program.specs.isEmpty && program.allTrue then
+    let check ← nativeCheck "specifications" (mkApp (mkConst ``Smv.Program.allTrue) goal.program)
+    return (mkApp2 (mkConst ``Smv.Program.correct_of_allTrue) goal.program check, loading)
   let claim := match spec? with
     | none => s!"`{shown}.Correct`"
     | some s => s!"`{shown}.Satisfies {c.ref s}`"
@@ -299,5 +375,62 @@ def proveProgramGoal (goal : ProgramGoal) : MetaM (Expr × Timings) := do
     pure spec
   let context : Context := ⟨goal, program, shown, spec?, #[("load program", loaded - started)]⟩
   if goal.correct then proveCorrect context else proveIncorrect context
+
+/-- The constraints of a program with their sections. -/
+private def constraints (P : Smv.Program) : List (String × Smv.Expr) :=
+  P.init.map ("INIT", ·) ++ P.invar.map ("INVAR", ·) ++ P.trans.map ("TRANS", ·) ++
+    P.fairness.map ("FAIRNESS", ·)
+
+/-- The names that `e` reads, visiting shared subexpressions once. -/
+private def readNames (e : Smv.Expr) : Array Nat :=
+  (e.foldSeen Smv.namesLeaf (fun (s : Std.HashSet Nat) x => s.insert x) ({}, {})).1.toArray
+
+/-- Check that `A` and the component `B`, with names `a` and `b`, compose as they are meant to:
+a shared name has one type, and the two drive their shared names apart: none is assigned by both,
+`B` constrains none that `A` assigns, and `A` constrains those that `B` assigns only in `INVAR`
+assumptions, which `B` guarantees (`A.guarantee B`). Warn of the constraints on names that
+neither assigns, which the composition assumes of its environment. None of this is needed for
+soundness: it rules out compositions that lose runs. -/
+private def checkComposition (A B : Smv.Program) (a b : String) : MetaM Unit := do
+  let link := A.link B
+  if let some y := (List.range B.idents.length).find? fun y =>
+      B.typeOf y != (A.context B).typeOf (link y) then
+    throwError "`{a}` and `{b}` cannot be composed: `{B.ident y}` has another type in `{b}` than \
+      in `{a}`"
+  let outA : Std.HashSet Nat := .ofList (A.assigns.map (·.var))
+  let outB := A.outputs B
+  if let some x := A.assigns.find? (outB.contains ·.var) then
+    throwError "`{A.ident x.var}` is assigned by both `{a}` and `{b}`"
+  let mut kept : Array String := #[]
+  for (kind, c) in constraints B do
+    let names := (readNames c).map link
+    if let some x := names.find? outA.contains then
+      throwError "`{b}` constrains `{A.ident x}`, which `{a}` assigns \
+        ({kind} {B.exprSmv true .bool c}): a component cannot assume anything of its context"
+    if names.any fun x => !outB.contains x then
+      kept := kept.push s!"{kind} {B.exprSmv true .bool c} ({b})"
+  for (kind, c) in constraints A do
+    let names := readNames c
+    if let some x := names.find? outB.contains then
+      if kind != "INVAR" then
+        throwError "`{a}` constrains `{A.ident x}`, which `{b}` assigns, in {kind} \
+          ({A.exprSmv true .bool c}): only INVAR assumptions about a component are supported"
+    else if names.any fun x => !outA.contains x then
+      kept := kept.push s!"{kind} {A.exprSmv true .bool c} ({a})"
+  unless kept.isEmpty do
+    logWarning m!"mc_hammer: `{a}.compose {b}` keeps constraints on names that neither program \
+      assigns, which it assumes of its environment:\n{"\n".intercalate kept.toList}"
+
+/-- A proof of `(A.compose B).Correct` from `(A.guarantee B).Correct` and `(A.context B).Correct`,
+one rIC3 run each, after `checkComposition`; `none` for any other goal. -/
+def proveComposeGoal? (target : Expr) : MetaM (Option (Expr × Timings)) := do
+  let_expr Smv.Program.Correct P := target | return none
+  let_expr Smv.Program.compose A B := P | return none
+  checkComposition (← programValue A) (← programValue B) (← shortName A "A") (← shortName B "B")
+  let prove (part : Name) := proveProgramGoal ⟨mkApp2 (mkConst part) A B, none, true⟩
+  let (guarantee, timings) ← prove ``Smv.Program.guarantee
+  let (context, more) ← prove ``Smv.Program.context
+  return some (mkAppN (mkConst ``Smv.Program.correct_compose) #[A, B, guarantee, context],
+    timings ++ more)
 
 end MCHammer

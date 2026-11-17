@@ -4,7 +4,7 @@ import Lean.Elab.Tactic.Basic
 import Lean.Meta.Reduce
 
 /-!
-# `load_aiger`, `load_smv`, `smv { … }`, `mc_hammer`
+# `load_aiger`, `load_smv`, `smv { … }`, `mc_hammer`, `smv_valid`
 
 `load_aiger "file"` elaborates an `Aiger.Circuit` from an ASCII or binary AIGER file,
 `load_smv "file"` an `Smv.Program` from an SMV file, and `smv { … }` one from SMV text written in
@@ -129,8 +129,10 @@ elab "smv " "{" body:smvBody "}" : term =>
 Prove `c.IsSafe`, `c.IsLive`, their conjunction, `c.IsUnsafe`, `¬ c.IsSafe`,
 `c.IsNotLive`, or `¬ c.IsLive` for a concrete `Aiger.Circuit` `c`, or
 `P.Correct`, `P.Incorrect`, `¬ P.Correct`, `P.Satisfies s`, `P.Violates s`, or
-`¬ P.Satisfies s` for a concrete `Smv.Program` `P` and specification `s`, by running rIC3 and
-checking its answer.
+`¬ P.Satisfies s` for a concrete `Smv.Program` `P` and specification `s` (`P.Correct` under
+the hypotheses `P.Initially c`, `P.Invariant c`, `P.StepInvariant c`, `P.InfinitelyOften c`,
+and `P.Satisfies s`, `assumedGoal`), or `(P.compose Q).Correct` from `(P.guarantee Q).Correct`
+and `(P.context Q).Correct` (`proveComposeGoal?`), by running rIC3 and checking its answer.
 
     theorem demoModelSafeAndLive : demoModel.IsSafe ∧ demoModel.IsLive := by
       mc_hammer
@@ -143,8 +145,12 @@ elab_rules : tactic
       let goal ← getMainGoal
       let goalType := (← instantiateMVars (← goal.getType)).consumeMData
       -- The kernel checks the proof when the theorem is added.
-      let (proof, timings) ← match programGoal? goalType with
-        | some programGoal => proveProgramGoal programGoal
+      let (proof, timings) ← if let some proved ← proveComposeGoal? goalType then pure proved else
+        match programGoal? goalType with
+        | some programGoal => do
+            let (programGoal, back) ← assumedGoal programGoal
+            let (proof, timings) ← proveProgramGoal programGoal
+            pure (back proof, timings)
         | none => proveCircuitGoal goalType
       goal.assign proof
       replaceMainGoal []
@@ -152,5 +158,12 @@ elab_rules : tactic
         IO.println s!"mc_hammer {name}: {formatMs elapsed}"
       IO.println s!"mc_hammer total: {formatMs (← elapsedSince started)}"
       IO.println s!"mc_hammer proof term: {← proof.numObjs} objects"
+
+/-- Reduce `P.Satisfies s`, for an invariant specification `s` of a concrete `Smv.Program` `P`
+with expression `p`, to `∀ s, P.Typed s → p.holdsAt s = true` (`validGoal`). -/
+syntax "smv_valid" : tactic
+
+elab_rules : tactic
+  | `(tactic| smv_valid) => withMainContext do replaceMainGoal [← validGoal (← getMainGoal)]
 
 end MCHammer

@@ -57,7 +57,7 @@ def run(*cmd: str | Path, capped: bool = False, ok: tuple[int, ...] = (0,)) -> s
 
 def lean(path: Path, capped: bool = False) -> str:
     """Elaborate a Lean file; every theorem it prints axioms for must use only trusted ones, and every `mc_hammer`
-    call runs rIC3 at most once per program it proves."""
+    call runs rIC3 at most once per program it proves (a composition proves two)."""
     out = run("lake", "lean", path, capped=capped)
     if "sorry" in out:
         raise Failed(f"{path} uses sorry")
@@ -128,8 +128,12 @@ def check_aiger(level, tmp, args):
 def check_ltl(level, tmp, args):
     """SmvDemo.lean and examples/smv/. Correctness: Lean unit tests (the SMV reader, rejected inputs including CTL, the packed form),
     a lasso through `X`, a violated invariant of a program written in place (`smv { … }`, braces in comments
-    skipped) and a rejected block, no proof of `Correct` of a program that violates an LTL specification, an
-    unbounded `integer` rejected, and the depth-40 DEFINE chain, exponential without sharing."""
+    skipped) and a rejected block, no proof of `Correct` of a program that violates an LTL specification, `Correct`
+    from every specification proved apart (without rIC3) and from a specification and a fact of each constraint
+    section proved in Lean, `FAIRNESS` from a satisfied `G F c`, no `smv_valid` of an LTL specification, an
+    unbounded `integer` rejected, compositions (a warning of an environment assumption, and none with an assumption
+    that the component does not meet, an assumption in TRANS, a name assigned by both, a component assuming of its
+    context, or a shared name of another type), and the depth-40 DEFINE chain, exponential without sharing."""
     if level != "correctness":
         return run_suite("ltl")
     run("lake", "exe", "tests", "ltl")
@@ -144,10 +148,70 @@ def check_ltl(level, tmp, args):
     rejects(tmp, "block", "def p : Smv.Program := smv { MODULE main VAR x : }", "expected a type")
     rejects(tmp, "starve", 'def p : Smv.Program := by load_smv "examples/smv/mutex_starve.smv"\n'
             "theorem holds : p.Correct := by mc_hammer", "cannot be proved; use `p.Violates")
+    # A satisfied specification `G F c` becomes `FAIRNESS c`; with every specification proved apart, rIC3 does not run
+    # again.
+    ticking = ("def p : Smv.Program := smv {\n  MODULE main\n  VAR t : boolean; r : boolean;\n"
+               "  ASSIGN init(t) := FALSE; next(t) := !t; init(r) := FALSE; next(r) := t;\n"
+               "  LTLSPEC NAME ticks := G F t\n  LTLSPEC G F r\n}\n")
+    ticks = lambda name: f'theorem {name} : p.Correct := by\n  have h : p.Satisfies (p.spec "ticks") := by mc_hammer\n'
+    out = lean(lean_file(tmp, "gf", ticking + ticks("gf") + "  mc_hammer\nset_option pp.proofs true in\n#print gf"))
+    expect("gf", out, "constrainFairness")
+    out = lean(lean_file(tmp, "each", ticking + ticks("each") + "  have h' : p.Satisfies (.ltl 1) := by mc_hammer\n"
+                         "  mc_hammer"))
+    if out.count("mc_hammer rIC3:") != 2:
+        raise Failed(f"each: rIC3 runs once all specifications are proved apart in\n{out[-2000:]}")
+    # Every kind of hypothesis at once, one of them twice.
+    comm = "(Smv.Expr.bin .eq (.bin .mul (.{0} 0) (.{0} 1)) (.bin .mul (.{0} 1) (.{0} 0)))"
+    by_comm = "simp [Smv.Expr.holds, Smv.Expr.eval, Smv.BinOp.eval, Int.mul_comm]"
+    lean(lean_file(tmp, "mixed", "def p : Smv.Program := smv {\n  MODULE main\n"
+                   "  VAR a : 0..15; b : 0..15; x : 0..225; y : 0..225;\n"
+                   "  ASSIGN init(x) := 0; init(y) := 0; next(x) := a * b; next(y) := b * a;\n"
+                   "  INVARSPEC NAME comm := a * b = b * a\n  INVARSPEC x = y\n}\n"
+                   "theorem mixed : p.Correct := by\n"
+                   f'  have g : p.Satisfies (p.spec "comm") := by smv_valid; intro s _; {by_comm}\n'
+                   f"  have i : p.Initially {comm.format('var')} := by intro π _; {by_comm}\n"
+                   f"  have v : p.Invariant {comm.format('var')} := by intro π n _; {by_comm}\n"
+                   f"  have t : p.StepInvariant {comm.format('next')} := by intro π n _; {by_comm}\n"
+                   "  have f : p.InfinitelyOften (.const 1) := fun _ _ _ k => ⟨k, Nat.le_refl k, rfl⟩\n"
+                   "  have g' := g\n  mc_hammer"))
+    rejects(tmp, "valid", 'def p : Smv.Program := by load_smv "examples/smv/mutex_starve.smv"\n'
+            'example : p.Satisfies (p.spec "no_starvation0") := by smv_valid', "is not an invariant specification")
     # A program with an unbounded `integer`: no circuit stores it.
     rejects(tmp, "unbounded", "def p : Smv.Program := smv {\n  MODULE main\n  VAR x : integer;\n"
             "  ASSIGN init(x) := 0; next(x) := case x < 2 : x + 1; TRUE : 0; esac;\n  INVARSPEC x <= 2\n}\n"
             "theorem t : p.Correct := by mc_hammer", "has the unbounded type integer")
+    # The clients and arbiter of examples/smv/compose.lean, varied: an environment assumption that stays (warned), and
+    # in one file the compositions that fail closed.
+    text = Path("examples/smv/compose.lean").read_text()
+    clients, arbiter = (re.search(rf"^def {n} : Program := smv {{\n(.*?)^}}", text, re.M | re.S)[1]
+                        for n in ("clients", "arbiter"))
+    assumption = "INVAR !(g1 & g2)"
+    programs = {
+        "clients": clients, "arbiter": arbiter,
+        "env": clients.replace("total : 0..7;", "total : 0..7;  r1 : boolean;").replace(assumption,
+                                                                                         assumption + " INVAR !r1"),
+        "strong": clients.replace(assumption, "INVAR !g1"),
+        "stepped": clients.replace(assumption, "TRANS !next(g1) | !g2"),
+        "both": clients.replace("init(n1) := 0;", "init(n1) := 0;  init(g1) := FALSE;"),
+        "broken": arbiter.replace("next(g2) := r2 & (!r1 | !last2);", "next(g2) := r2;"),
+        "assuming": arbiter.replace("last2 : boolean;", "last2 : boolean;  n1 : 0..7;") + "INVAR n1 < 7\n",
+        "typed": "MODULE main\nVAR g1 : 0..3;\n"}
+    for name, program in programs.items():
+        (tmp / f"{name}.smv").write_text(program)
+    defs = "".join(f'def {name} : Smv.Program := by load_smv "{(tmp / f"{name}.smv").resolve()}"\n'
+                   for name in programs)
+    out = lean(lean_file(tmp, "composed", defs + "theorem env_ok : (env.compose arbiter).Correct := by mc_hammer"))
+    expect("composed", out, "keeps constraints on names that neither program assigns", "INVAR !r1 (env)")
+    failing = [("strong", "arbiter", "!g1 is violated, so `(strong.guarantee arbiter).Correct` cannot be proved"),
+               ("stepped", "arbiter", "only INVAR assumptions about a component are supported"),
+               ("both", "arbiter", "`g1` is assigned by both"),
+               ("clients", "broken", "is violated, so `(clients.guarantee broken).Correct` cannot be proved"),
+               ("clients", "assuming", "a component cannot assume anything of its context"),
+               ("clients", "typed", "cannot be composed")]
+    out = run("lake", "lean", lean_file(tmp, "uncomposed", defs + "\n".join(
+        f"example : ({a}.compose {b}).Correct := by mc_hammer" for a, b, _ in failing)), ok=(1,))
+    for a, b, message in failing:
+        expect(f"{a}.compose {b}", out, message)
     # The DEFINE chain dᵢ := (dᵢ₋₁ & aᵢ) | (!dᵢ₋₁ & bᵢ): a tree of 2⁴⁰ nodes, exponential without sharing.
     n = 40
     lines = ["MODULE main", "VAR", "  x : boolean;"]
