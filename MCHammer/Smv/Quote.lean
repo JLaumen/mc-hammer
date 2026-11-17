@@ -18,6 +18,7 @@ namespace MCHammer
 deriving instance ToExpr for Smv.Ty
 deriving instance ToExpr for Smv.UnOp
 deriving instance ToExpr for Smv.BinOp
+deriving instance ToExpr for Smv.Expr
 deriving instance ToExpr for Smv.Spec
 deriving instance ToExpr for Smv.PackedProgram
 

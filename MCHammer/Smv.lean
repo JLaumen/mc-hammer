@@ -33,7 +33,8 @@ public import MCHammer.Smv.Elaborate
 * `Translate`: `toAiger`, the circuit of a program.
 * `Means`: the meaning of the circuit's literals.
 * `Correct`: a safe and live circuit makes its program correct.
-* `Compose`: single specifications.
+* `Compose`: specifications and facts proved apart; a component in place of a program's
+  assumptions.
 * `Witness`: the compiled checks of counterexamples, which prove `Violates`.
 * `Print`: programs and traces in NuSMV's syntax, for messages.
 * `Parser`, `Flatten`, `Elaborate`: the untrusted reader of SMV files: lexing and parsing, module

@@ -17,7 +17,14 @@ lake lean AigerDemo.lean     # circuits: IsSafe, IsLive, IsUnsafe, IsNotLive
 lake lean SmvDemo.lean       # programs: Correct, Incorrect, Satisfies, Violates (Peterson's mutual exclusion)
 ```
 
-`examples/aiger` has the demo's circuits: a safe one (`philosophers.aag`, two dining philosophers), a live one (`arbiter.aag`, a two-client arbiter with two justice properties and a fairness constraint), and a counterexample of each (`arbiter_unsafe.aag`, `philosophers_naive.aag`).
+`examples/aiger` has the demo's circuits: a safe one (`philosophers.aag`, two dining philosophers), a live one (`arbiter.aag`, a two-client arbiter with two justice properties and a fairness constraint), and a counterexample of each (`arbiter_unsafe.aag`, `philosophers_naive.aag`). The other examples are small systems, one per file, each showing what the demos do not (`lake lean examples/smv/compose.lean`):
+
+| Example | System | Shows |
+|---|---|---|
+| `smv/scheduler.lean` | a round-robin scheduler of three tasks | specifications proved apart, a satisfied `G F c` as fairness |
+| `smv/multiply.lean` | two multiplier pipelines | a specification (`smv_valid`) and a fact (`Initially`) proved in Lean |
+| `smv/handshake.lean` | a client and a multiplier server (`handshake.smv`) | an `Invariant` proved in Lean; rIC3 takes over a minute without it |
+| `smv/compose.lean` | a round-robin arbiter and two clients | a component in place of a program's assumptions |
 
 `lake lean` uses the precompiled tactics; `lake env lean` interprets them, which is much slower on large inputs.
 
@@ -42,6 +49,10 @@ theorem v : P.Violates (P.spec "name") := by mc_hammer
 
 Circuit goals: `IsSafe`, `IsLive`, `IsSafe ∧ IsLive`, `IsUnsafe` (`¬ IsSafe`), `IsNotLive` (`¬ IsLive`). Program goals: `Correct`, `Incorrect` (`¬ Correct`), and for one specification `Satisfies` and `Violates` (`¬ Satisfies`).
 
+Facts and specifications proved in Lean: in a goal `P.Correct`, a hypothesis that `c` holds in the first state of every run (`P.Initially c`), in every reachable state (`P.Invariant c`), on every step (`P.StepInvariant c`), or infinitely often on every fair run (`P.InfinitelyOften c`) adds `c` to `INIT`, `INVAR`, `TRANS`, or `FAIRNESS`, which keeps every run of `P`. A hypothesis `P.Satisfies s` removes `s` from what rIC3 checks and is a fact too: an invariant `p` goes to `INVAR`, a `G F c` puts `c` in `FAIRNESS`. When no specification is left, rIC3 does not run. `smv_valid` turns `P.Satisfies s`, for an invariant `p`, into `∀ t, P.Typed t → p.holdsAt t = true`. A `TRANS` fact rarely helps rIC3: the circuit lifts `TRANS` in a run's last state.
+
+Composition goal: `(P.compose Q).Correct` for a component `Q`, which is `P` and `Q` together, with the variables of the same identifier shared, the constraints of both, and `P`'s specifications, without `P`'s assumptions about `Q`: its `INVAR` constraints that read a variable `Q` assigns. It is proved from `(P.guarantee Q).Correct` (`Q` meets the assumptions, which are its specifications there) and `(P.context Q).Correct` (`P` under its assumptions), one rIC3 run each; `Q` needs no specifications of its own. A shared variable has one type and is assigned by at most one of them, `Q` constrains none that `P` assigns, and `P` constrains those that `Q` assigns only in `INVAR` assumptions; a warning lists the constraints on variables that neither assigns, which the composition keeps as assumptions of its environment. A failed goal reports the violated property and shows a counterexample (an AIGER witness, or a NuSMV-style trace).
+
 The command line checks a Certifaiger witness outside Lean: `lake exe mc-hammer model.aig witness.aig` checks that certificate and proves the model safe and live. `--unsafe` checks only the nine obligations, and `--dump` writes their CNFs (`--help` lists all options). Witness metadata (`<`/`=` symbol annotations, `MAPPING`/`INTERVENTION` comment blocks) is read the way Certifaiger reads it.
 
 ## What `mc_hammer` does
@@ -60,6 +71,8 @@ A goal becomes either a kernel-checked theorem, whose compiled checks are axioms
 | `P.Incorrect`/`P.Violates s`, a counterexample found | proved; the counterexample is checked against the program |
 | `P.Incorrect` of a program without specifications | error: vacuously correct |
 | `P.Satisfies s` where `s` is not a specification of `P` | error listing the specifications |
+| `P.Correct` with hypotheses `P.Satisfies s`, `P.Initially c`, … (Usage) | proved as `(Q.without [s₁, …]).Correct`, `Q` being `P` with each fact's `c` as a constraint |
+| `(P.compose Q).Correct` | proved from `(P.guarantee Q).Correct` and `(P.context Q).Correct`; a failure of one is reported as for that goal; a composition that breaks the rules on shared variables (Usage) is an error |
 | A program with an `integer` variable | `mc_hammer` error: no circuit stores an unbounded integer |
 | CTL specification (`SPEC`, `CTLSPEC`, or a CTL operator in `LTLSPEC`) | `load_smv` error: "CTL specifications are not supported" |
 | Syntax, type, or assignment error in the SMV or AIGER file | `load_smv`/`smv { … }`/`load_aiger` error, no definition |
@@ -87,7 +100,7 @@ rIC3, CaDiCaL, the parsers, the packing encoders, and the readers of quoted term
 
 ## Development
 
-`python3 test.py` runs the checks (`--list` shows them). Each suite, `aiger` and `ltl` (naming one selects it), has two levels. Easy, the default, runs the suite's demo and examples through `mc_hammer`. Correctness (`--level correctness`) tests what easy does not reach: the Lean unit tests (`lake exe tests aiger|ltl`: the readers and the inputs they reject, the packed forms of circuits and programs, `Aig` builders and `Smv/Bits` expressions, the CNF encoding against CaDiCaL, checker input and small certificates), the `mc-hammer` CLI (accepts rIC3 certificates, rejects a mismatched witness), `mc_hammer` failing closed (an unsafe circuit, a violated LTL specification), and the depth-40 DEFINE chain (sharing). The demos, examples, and the chain run in an 8 GB, 900 s systemd scope where `systemd-run` exists.
+`python3 test.py` runs the checks (`--list` shows them). Each suite, `aiger` and `ltl` (naming one selects it), has two levels. Easy, the default, runs the suite's demo and examples through `mc_hammer`. Correctness (`--level correctness`) tests what easy does not reach: the Lean unit tests (`lake exe tests aiger|ltl`: the readers and the inputs they reject, the packed forms of circuits and programs, `Aig` builders and `Smv/Bits` expressions, the CNF encoding against CaDiCaL, checker input and small certificates), the `mc-hammer` CLI (accepts rIC3 certificates, rejects a mismatched witness), `mc_hammer` failing closed (an unsafe circuit, a violated LTL specification, compositions that break their rules), and the depth-40 DEFINE chain (sharing). The demos, examples, and the chain run in an 8 GB, 900 s systemd scope where `systemd-run` exists.
 
 `load_aiger`, `load_smv`, and `mc_hammer` print the time of each phase and the sizes of the target, of rIC3's answer, and of the proof term. `python3 test.py profile` measures the demos and examples with them (`--repeat N` for medians, `--csv` for a table) and times the checker alone on rIC3's certificates of the example circuits; `--compare` compares two such tables. `lake exe tests sizes FILE…` prints the generated sizes of programs and circuits.
 
