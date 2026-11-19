@@ -110,7 +110,8 @@ def check_build(level, tmp, args):
 
 def check_aiger(level, tmp, args):
     """AigerDemo.lean and examples/aiger/. Correctness: Lean unit tests (AIGER reader, `Aig` and CNF encoding, certificates), the `mc-hammer` CLI (accepts
-    rIC3 certificates, rejects a mismatched witness), and no proof of `IsSafe` of an unsafe circuit."""
+    rIC3 certificates, rejects a mismatched witness, model checks a safe, an unsafe, and a not-live circuit), and no
+    proof of `IsSafe` of an unsafe circuit."""
     if level != "correctness":
         return run_suite("aiger")
     run("lake", "exe", "tests", "aiger")
@@ -121,26 +122,35 @@ def check_aiger(level, tmp, args):
         run("lake", "exe", "mc-hammer", f"{pair}.model.aag", f"{pair}.witness.aag")
     run("lake", "exe", "mc-hammer", "--unsafe", f"{safety}.model.aag", f"{safety}.witness.aag")
     run("lake", "exe", "mc-hammer", f"{safety}.model.aag", f"{both}.witness.aag", ok=(1,))
+    for path, code in [("arbiter", 0), ("arbiter_unsafe", 10), ("philosophers_naive", 10)]:
+        run("lake", "exe", "mc-hammer", f"examples/aiger/{path}.aag", ok=(code,))
     rejects(tmp, "unsafe", 'def c : Aiger.Circuit := by load_aiger "examples/aiger/arbiter_unsafe.aag"\n'
             "theorem safe : c.IsSafe := by mc_hammer", "rIC3 found a counterexample to safety property")
 
 
 def check_ltl(level, tmp, args):
-    """SmvDemo.lean and examples/smv/. Correctness: Lean unit tests (the SMV reader, rejected inputs including CTL, the packed form),
-    a lasso through `X`, a violated invariant of a program written in place (`smv { … }`, braces in comments
-    skipped) and a rejected block, no proof of `Correct` of a program that violates an LTL specification, `Correct`
-    from every specification proved apart (without rIC3) and from a specification and a fact of each constraint
-    section proved in Lean, `FAIRNESS` from a satisfied `G F c`, no `smv_valid` of an LTL specification, an
-    unbounded `integer` rejected, compositions (a warning of an environment assumption, and none with an assumption
-    that the component does not meet, an assumption in TRANS, a name assigned by both, a component assuming of its
-    context, or a shared name of another type), and the depth-40 DEFINE chain, exponential without sharing."""
+    """SmvDemo.lean and examples/smv/. Correctness: Lean unit tests (the SMV reader, rejected inputs including CTL, the packed form), the `mc-hammer` CLI
+    on an incorrect program (also each specification alone, `--each`) and on a lasso through `X`, a violated
+    invariant of a program written in place (`smv { … }`, braces in comments skipped) and a rejected block, no proof
+    of `Correct` of a program that violates an LTL specification, `Correct` from every specification proved apart
+    (without rIC3) and from a specification and a fact of each constraint section proved in Lean, `FAIRNESS` from a
+    satisfied `G F c`, no `smv_valid` of an LTL specification, an unbounded `integer` rejected (CLI, `mc_hammer`),
+    compositions (a warning of an environment assumption, and none with an assumption that the component does not
+    meet, an assumption in TRANS, a name assigned by both, a component assuming of its context, or a shared name of
+    another type), and the depth-40 DEFINE chain, exponential without sharing."""
     if level != "correctness":
         return run_suite("ltl")
     run("lake", "exe", "tests", "ltl")
+    run("lake", "exe", "mc-hammer", "examples/smv/mutex_starve.smv", ok=(10,))
+    # `--each`: every specification checked alone and reported, past the violated ones.
+    out = run("lake", "exe", "mc-hammer", "--each", "examples/smv/mutex_starve.smv", ok=(10,))
+    if (out.count(" holds\n"), out.count(" is violated\n")) != (2, 2):
+        raise Failed(f"`mc-hammer --each` did not report 2 holding and 2 violated specifications:\n{out[-2000:]}")
     # A lasso of period 2 through `X`: the tableau's guesses read back for it are those of the canonical run.
-    lean(lean_file(tmp, "alternate", "def p : Smv.Program := smv {\n  MODULE main\n  VAR b : boolean;\n"
-                   "  ASSIGN init(b) := FALSE; next(b) := !b;\n  LTLSPEC NAME steady := G (b -> X b)\n}\n"
-                   'theorem t : p.Violates (p.spec "steady") := by mc_hammer'))
+    alternate = ("MODULE main\n  VAR b : boolean;\n  ASSIGN init(b) := FALSE; next(b) := !b;\n"
+                 "  LTLSPEC NAME steady := G (b -> X b)\n")
+    (tmp / "alternate.smv").write_text(alternate)
+    run("lake", "exe", "mc-hammer", str(tmp / "alternate.smv"), ok=(10,))
     # Written in place: braces nest, and those in comments are skipped.
     lean(lean_file(tmp, "flip", "def flip : Smv.Program := smv {\n  MODULE main -- }\n  VAR x : boolean; /-- } --/\n"
                    "  ASSIGN init(x) := {FALSE}; next(x) := !x;\n  INVARSPEC NAME stays := !x\n}\n"
@@ -177,9 +187,13 @@ def check_ltl(level, tmp, args):
     rejects(tmp, "valid", 'def p : Smv.Program := by load_smv "examples/smv/mutex_starve.smv"\n'
             'example : p.Satisfies (p.spec "no_starvation0") := by smv_valid', "is not an invariant specification")
     # A program with an unbounded `integer`: no circuit stores it.
-    rejects(tmp, "unbounded", "def p : Smv.Program := smv {\n  MODULE main\n  VAR x : integer;\n"
-            "  ASSIGN init(x) := 0; next(x) := case x < 2 : x + 1; TRUE : 0; esac;\n  INVARSPEC x <= 2\n}\n"
-            "theorem t : p.Correct := by mc_hammer", "has the unbounded type integer")
+    counter = ("MODULE main\n  VAR x : integer;\n"
+               "  ASSIGN init(x) := 0; next(x) := case x < 2 : x + 1; TRUE : 0; esac;\n  INVARSPEC x <= 2\n")
+    (tmp / "counter.smv").write_text(counter)
+    unbounded = "has the unbounded type integer"
+    expect("mc-hammer", run("lake", "exe", "mc-hammer", tmp / "counter.smv", ok=(2,)), unbounded)
+    counter = f"def p : Smv.Program := smv {{\n{counter}}}\n"
+    rejects(tmp, "unbounded", counter + "theorem t : p.Correct := by mc_hammer", unbounded)
     # The clients and arbiter of examples/smv/compose.lean, varied: an environment assumption that stays (warned), and
     # in one file the compositions that fail closed.
     text = Path("examples/smv/compose.lean").read_text()

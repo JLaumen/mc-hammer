@@ -1,30 +1,44 @@
-import MCHammer
+import MCHammer.ModelCheck
 
 /-!
 # The `mc-hammer` command
 
-Checks a Certifaiger witness for an AIGER model: `Checker.check` makes the model safe and live
-(`Checker.Verified.isSafe_and_isLive`); `--unsafe` checks only the nine obligations, and `--dump`
-writes their CNFs.
+Model checks an AIGER model or an SMV program outside Lean, with one rIC3 run: a certificate is
+checked by `Checker.check`, which makes the circuit safe and live
+(`Checker.Verified.isSafe_and_isLive`, and for a program
+`Smv.Program.correct_of_isSafe_and_isLive`); a counterexample is checked against the model
+(`Counterexample.checkUnsafe_spec`, `checkLasso_spec`) or the program
+(`Smv.Program.violates_of_refutesInvar`, `violates_of_refutesLtl`). `--each` checks each
+specification of a program on its own (`checkEach`). Given a Certifaiger witness as well, it
+checks that witness instead; `--unsafe` checks only the nine obligations, and `--dump` writes
+their CNFs.
 -/
 
 open MCHammer
 
 private def usage : String :=
-  "mc-hammer: verified certificate checker\n\n" ++
+  "mc-hammer: verified model checker and certificate checker\n\n" ++
   "Usage:\n" ++
+  "  mc-hammer [options] <model.aag|model.aig|program.smv>\n" ++
   "  mc-hammer [options] <model.aag|model.aig> <witness.aag|witness.aig>\n\n" ++
   "Options:\n" ++
   "  --solver <cadical>       use this CaDiCaL-compatible solver\n" ++
-  "  --unsafe                 check only the nine Boolean obligations\n" ++
-  "  --dump [path-prefix]     write the nine counterexample CNFs and stop\n" ++
+  "  --each                   check each specification of a program on its own\n" ++
+  "  --unsafe                 check only the nine Boolean obligations (with a witness)\n" ++
+  "  --dump [path-prefix]     write the nine counterexample CNFs and stop (with a witness)\n" ++
   "  --print-model <path>     additionally write the parsed model as AAG\n" ++
   "  --print-witness <path>   additionally write the parsed witness as AAG\n" ++
   "  --version                print the version and exit\n" ++
   "  --help                   print this help and exit\n\n" ++
   "Options must precede the paths. The dump prefix is used literally: '--dump run-'\n" ++
   "writes run-reset.cnf through run-consistent.cnf.\n\n" ++
-  "Success proves the parsed model safe and live; with --unsafe, it\n" ++
+  "Given only a model (a file ending in .smv or .nusmv is read as an SMV program),\n" ++
+  "rIC3 (rIC3/target/release/ric3) runs once. Exit code 0 proves the model safe and live\n" ++
+  "(the program correct) from its checked certificate; 10 proves it unsafe or not live (a\n" ++
+  "specification violated) from a counterexample checked against the model (the program\n" ++
+  "itself); 1 means no answer was established. With --each, every specification is\n" ++
+  "checked alone and reported; exit 10 when one is violated, 1 when one is undecided.\n\n" ++
+  "Given a witness, success proves the parsed model safe and live; with --unsafe, it\n" ++
   "establishes only the nine certificate obligations.\n" ++
   "The default solver is searched beside this executable and the Lean toolchain.\n" ++
   "Use --solver to select another CaDiCaL-compatible executable.\n" ++
@@ -34,6 +48,7 @@ private def usage : String :=
 private structure Options where
   solver : String := ""
   unsafeMode : Bool := false
+  each : Bool := false
   dump : Option String := none
   printModel : Option String := none
   printWitness : Option String := none
@@ -52,7 +67,13 @@ private partial def parseOptions (args : List String) (o : Options := {}) :
     Except String Options :=
   match args with
   | [] =>
-      if o.paths.size = 2 then .ok o else .error "expected a model path and a witness path"
+      if o.paths.size = 2 then
+        if o.each then .error "--each needs a program and no witness" else .ok o
+      else if o.paths.size = 1 then
+        if o.unsafeMode || o.dump.isSome || o.printWitness.isSome then
+          .error "--unsafe, --dump, and --print-witness need a witness path"
+        else .ok o
+      else .error "expected a model path, optionally followed by a witness path"
   | ["--solver"] => .error "--solver requires an executable path"
   | ["--print-model"] => .error "--print-model requires an output path"
   | ["--print-witness"] => .error "--print-witness requires an output path"
@@ -63,6 +84,9 @@ private partial def parseOptions (args : List String) (o : Options := {}) :
   | "--print-witness" :: path :: rest => do
       once "--print-witness" o.printWitness.isSome
       parseOptions rest { o with printWitness := some path }
+  | "--each" :: rest => do
+      once "--each" o.each
+      parseOptions rest { o with each := true }
   | "--unsafe" :: rest => do
       once "--unsafe" o.unsafeMode
       parseOptions rest { o with unsafeMode := true }
@@ -82,10 +106,11 @@ private partial def parseOptions (args : List String) (o : Options := {}) :
       else if o.paths.size = 2 then .error s!"unexpected positional argument: {arg}"
       else parseOptions rest { o with paths := o.paths.push arg }
 
-private def parseFile (path : String) : ExceptT UInt8 IO Aiger.Parsed := do
-  match ← (Aiger.parseFile path).toBaseIO with
-  | .ok parsed => return parsed
-  | .error error => fail 2 (toString error)
+/-- `act`, its error reported with the exit code `code`. -/
+private def orFail {α : Type} (code : UInt8) (act : IO α) : ExceptT UInt8 IO α := do
+  match ← act.toBaseIO with
+  | .ok a => return a
+  | .error error => fail code (toString error)
 
 private def writeText (code : UInt8) (description path contents : String) :
     ExceptT UInt8 IO Unit := do
@@ -121,9 +146,107 @@ private def check (o : Options) (model witness : Aiger.Parsed) : ExceptT UInt8 I
         let _ := verified.isSafe_and_isLive
         IO.println "verified certificate: the model is safe and live"
 
+/-- Print the phases' timings. -/
+private def printTimings (timings : Timings) : IO Unit := do
+  for (phase, nanos) in timings do IO.println s!"mc-hammer {phase}: {nanos / 1000000} ms"
+  -- A run stopped at its time limit keeps what it printed so far (piped, stdout is buffered).
+  (← IO.getStdout).flush
+
+/-- Run rIC3 once on `c`'s target (`bothTarget`), and check a certificate: `none` when `c` is safe
+and live (for a circuit without justice properties, its safety part is safe:
+`isSafe_of_safetyPart`, `isLive_of_justice_isEmpty`), or rIC3's counterexample, still unchecked. -/
+private def decide (o : Options) (c : Aiger.Circuit) :
+    ExceptT UInt8 IO (Option Aiger.Counterexample) := do
+  if noProperties true c && noProperties false c then return none
+  let target := (bothTarget ⟨default, c⟩).circuit
+  let (result, timings) ← runRIC3 target
+  printTimings timings
+  match result with
+  | .unknown message => fail 1 message
+  | .counterexample counterexample _ => return some counterexample
+  | .safe witness =>
+      let started ← IO.monoNanosNow
+      let config ← SolverConfig.resolveExecutable {} o.solver
+      let checked ← Checker.check config { circuit := target } witness
+      printTimings #[("certificate check", ← elapsedSince started)]
+      match checked with
+      | .error error => fail 1 s!"certificate rejected: {error}"
+      | .ok verified =>
+          -- The evidence in `verified` proves this claim; see the theorem.
+          let _ := verified.isSafe_and_isLive
+          return none
+
+/-- Model check an AIGER model. -/
+private def checkCircuit (o : Options) (c : Aiger.Circuit) : ExceptT UInt8 IO Unit := do
+  let some counterexample ← decide o c
+    | IO.println "verified: the model is safe and live"
+  let v ← orFail 1 (IO.ofExcept (violation c counterexample))
+  IO.println s!"verified counterexample: the model violates \
+    {if v.loop.isNone then "safety" else "justice"} property {v.index}"
+  throw 10
+
+/-- Model check an SMV program: the correctness of its circuit proves the program's
+(`Smv.Program.correct_of_isSafe_and_isLive`); a counterexample for the circuit is read back as a
+path of the program (`refutation`) and checked against the program. `claim` is what success
+proves, `describe` names a violated specification. -/
+private def checkProgram (o : Options) (P : Smv.Program) (claim := "the program is correct")
+    (describe : Smv.Spec → Option String := P.describe?) : ExceptT UInt8 IO Unit := do
+  let started ← IO.monoNanosNow
+  let c := Smv.toAiger P
+  let _ ← (IO.lazyPure fun _ => c.ands.size : IO Nat)
+  printTimings #[("translate program", ← elapsedSince started)]
+  let some counterexample ← decide o c
+    | IO.println s!"verified: {claim}"; return
+  let v ← match replay c counterexample with
+    | .ok v => pure v
+    | .error error => fail 1 error
+  let some r := refutation P (reading P) v
+    | fail 1 "mc-hammer could not read the counterexample back as a path of the program"
+  let i := match r.spec with | .invar i | .ltl i => i
+  let accepted := match r.lasso with
+    | none => P.refutesInvar i r.names r.values
+    | some (loop, guesses) => P.refutesLtl i r.names r.values loop guesses
+  unless accepted do fail 1 "mc-hammer rejected the counterexample as a path of the program"
+  IO.println s!"verified counterexample: {(describe r.spec).getD "a specification"} is \
+    violated\n{P.showTrace r.names r.values (r.lasso.map (·.1))}"
+  throw 10
+
+/-- Model check each specification `s` of `P` as `P.only s`, whose correctness is `s`'s
+(`Smv.Program.satisfies_iff_only`): fails with 10 when one is violated and the others decided, 1
+when one is undecided. -/
+private def checkEach (o : Options) (P : Smv.Program) : ExceptT UInt8 IO Unit := do
+  let mut code : UInt8 := 0
+  for s in P.specs do
+    let what := (P.describe? s).getD "a specification"
+    IO.println s!"checking {what}"
+    let started ← IO.monoNanosNow
+    let result : UInt8 ← try
+        checkProgram o (P.only s) s!"{what} holds" fun _ => some what
+        pure 0
+      catch failed => pure failed
+    printTimings #[("specification", ← elapsedSince started)]
+    if result != 0 && code != 1 then code := if result == 10 then 10 else 1
+  if code != 0 then throw code
+
 private def run (o : Options) : ExceptT UInt8 IO Unit := do
-  let model ← parseFile o.paths[0]!
-  let witness ← parseFile o.paths[1]!
+  let path := o.paths[0]!
+  if o.paths.size = 1 then
+    if Smv.isProgramPath path then
+      if o.printModel.isSome then fail 2 "--print-model needs an AIGER model"
+      let started ← IO.monoNanosNow
+      let program ← orFail 2 (Smv.parseProgramFile path)
+      printTimings #[("load program", ← elapsedSince started)]
+      if let some e := program.unboundedError? then fail 2 e
+      if o.each then checkEach o program else checkProgram o program
+    else
+      if o.each then fail 2 "--each needs an SMV program"
+      let model ← orFail 2 (Aiger.parseFile path)
+      if let some out := o.printModel then
+        writeText 2 "parsed model" out (Aiger.Printer.parsedToAag model)
+      checkCircuit o model.circuit
+    return
+  let model ← orFail 2 (Aiger.parseFile path)
+  let witness ← orFail 2 (Aiger.parseFile o.paths[1]!)
   for (description, path, parsed) in
       [("parsed model", o.printModel, model), ("parsed witness", o.printWitness, witness)] do
     if let some path := path then
