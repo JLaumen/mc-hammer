@@ -17,10 +17,12 @@ lake lean AigerDemo.lean     # circuits: IsSafe, IsLive, IsUnsafe, IsNotLive
 lake lean SmvDemo.lean       # programs: Correct, Incorrect, Satisfies, Violates (Peterson's mutual exclusion)
 ```
 
-`examples/aiger` has the demo's circuits: a safe one (`philosophers.aag`, two dining philosophers), a live one (`arbiter.aag`, a two-client arbiter with two justice properties and a fairness constraint), and a counterexample of each (`arbiter_unsafe.aag`, `philosophers_naive.aag`). The other examples are small systems, one per file, each showing what the demos do not (`lake lean examples/smv/compose.lean`):
+`examples/aiger` has the demo's circuits: a safe one (`philosophers.aag`, two dining philosophers), a live one (`arbiter.aag`, a two-client arbiter with two justice properties and a fairness constraint), and a counterexample of each (`arbiter_unsafe.aag`, `philosophers_naive.aag`). The other examples are small systems, one per file, each showing what the demos do not (`lake lean examples/smv/crossing.lean`):
 
 | Example | System | Shows |
 |---|---|---|
+| `smv/crossing.lean` | a railway crossing | `G a → G b` proved, and refuted by a trace continued to a lasso |
+| `smv/channel.lean` | the alternating bit protocol | fairness premises `G F p ∧ … → φ`, proved and refuted |
 | `smv/scheduler.lean` | a round-robin scheduler of three tasks | specifications proved apart, a satisfied `G F c` as fairness |
 | `smv/multiply.lean` | two multiplier pipelines | a specification (`smv_valid`) and a fact (`Initially`) proved in Lean |
 | `smv/handshake.lean` | a client and a multiplier server (`handshake.smv`) | an `Invariant` proved in Lean; rIC3 takes over a minute without it |
@@ -53,7 +55,7 @@ Facts and specifications proved in Lean: in a goal `P.Correct`, a hypothesis tha
 
 Composition goal: `(P.compose Q).Correct` for a component `Q`, which is `P` and `Q` together, with the variables of the same identifier shared, the constraints of both, and `P`'s specifications, without `P`'s assumptions about `Q`: its `INVAR` constraints that read a variable `Q` assigns. It is proved from `(P.guarantee Q).Correct` (`Q` meets the assumptions, which are its specifications there) and `(P.context Q).Correct` (`P` under its assumptions), one rIC3 run each; `Q` needs no specifications of its own. A shared variable has one type and is assigned by at most one of them, `Q` constrains none that `P` assigns, and `P` constrains those that `Q` assigns only in `INVAR` assumptions; a warning lists the constraints on variables that neither assigns, which the composition keeps as assumptions of its environment. A failed goal reports the violated property and shows a counterexample (an AIGER witness, or a NuSMV-style trace).
 
-The command line model checks outside Lean, with the same checks but without a kernel proof: `lake exe mc-hammer model.aig` (or `program.smv`) runs rIC3 once and checks its certificate (exit 0: safe and live, or correct) or its counterexample against the model or the program (exit 10); 1 means no answer, and it prints its phases' timings. `--each` checks each specification of a program on its own (the program with only that specification) and reports every one: exit 10 when one is violated, 1 when one is undecided. Given a witness, `lake exe mc-hammer model.aig witness.aig` checks that certificate and proves the model safe and live. `--unsafe` checks only the nine obligations, and `--dump` writes their CNFs (`--help` lists all options). Witness metadata (`<`/`=` symbol annotations, `MAPPING`/`INTERVENTION` comment blocks) is read the way Certifaiger reads it.
+The command line model checks outside Lean, with the same checks but without a kernel proof: `lake exe mc-hammer model.aig` (or `program.smv`) runs rIC3 once (up to three times for `G a → G b`, as `mc_hammer` does) and checks its certificate (exit 0: safe and live, or correct) or its counterexample against the model or the program (exit 10); 1 means no answer, and it prints its phases' timings. `--each` checks each specification of a program on its own (the program with only that specification) and reports every one: exit 10 when one is violated, 1 when one is undecided. Given a witness, `lake exe mc-hammer model.aig witness.aig` checks that certificate and proves the model safe and live. `--unsafe` checks only the nine obligations, and `--dump` writes their CNFs (`--help` lists all options). Witness metadata (`<`/`=` symbol annotations, `MAPPING`/`INTERVENTION` comment blocks) is read the way Certifaiger reads it.
 
 ## What `mc_hammer` does
 
@@ -69,6 +71,8 @@ A goal becomes either a kernel-checked theorem, whose compiled checks are axioms
 | rIC3 or CaDiCaL missing, crashing, or answering unknown, or a trace that the replay or the check rejects | error; no theorem |
 | `P.Correct`/`P.Satisfies s`, all specifications decided and holding | proved; a program without specifications is vacuously correct (info message) |
 | `P.Incorrect`/`P.Violates s`, a counterexample found | proved; the counterexample is checked against the program |
+| LTL specification `G a → G b` (`a`, `b` without temporal operators, `a` optional) | checked as the invariant `b` of the states where `a` has held so far (`Program.safety`, `correct_of_safety`); a trace to it is continued by a second rIC3 run to a fair path where `a` holds on, a lasso checked against the program; when none exists (a deadlock), rIC3 runs again on the program without `safety` |
+| A lone LTL specification `G F p ∧ … → φ` (also `G F a ∨ G F b`, as `G F (a ∨ b)`) | checked as `φ` with each `p` a fairness condition (`Program.fair`, `correct_of_fair`); a lasso is checked against the program's own specification |
 | `P.Incorrect` of a program without specifications | error: vacuously correct |
 | `P.Satisfies s` where `s` is not a specification of `P` | error listing the specifications |
 | `P.Correct` with hypotheses `P.Satisfies s`, `P.Initially c`, … (Usage) | proved as `(Q.without [s₁, …]).Correct`, `Q` being `P` with each fact's `c` as a constraint |
