@@ -64,7 +64,8 @@ def ident (n : Name) : String := P.idents.getD n s!"#{n}"
 stores. -/
 def unboundedError? : Option String :=
   ((P.vars ++ P.ivars).find? (·.2 == .integer)).map fun (x, _) =>
-    s!"'{P.ident x}' has the unbounded type integer, which no circuit stores"
+    s!"'{P.ident x}' has the unbounded type integer, which mc-hammer model checks only \
+      within bounds (`mc_hammer bounds`)"
 
 /-- The type of the name an expression reads, if it reads one directly. -/
 def nameType? : Expr → Option Ty

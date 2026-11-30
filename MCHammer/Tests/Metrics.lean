@@ -22,18 +22,11 @@ private partial def exprNodes (es : List Smv.Expr) : Nat :=
     | _ => seen
   (es.foldl go {}).size
 
-private def ltlAtoms : Smv.Ltl → List Smv.Expr
-  | .atom e => [e]
-  | .not a | .next a | .eventually a | .always a => ltlAtoms a
-  | .and a b | .or a b | .implies a b | .iff a b | .until a b | .release a b =>
-    ltlAtoms a ++ ltlAtoms b
-
 /-- The sizes of `P`, lowered. -/
 private def programRow (P : Smv.Program) : String :=
   let S := P.lower
   let bits := S.vars.foldl (fun n (_, t) => n + t.enc.width) 0
-  let exprs := S.init ++ S.invar ++ S.trans ++ S.fairness ++ S.invarSpecs ++
-    S.ltlSpecs.flatMap ltlAtoms
+  let exprs := S.exprs ++ S.fairness ++ S.ltlSpecs.flatMap (·.exprs)
   s!"{S.vars.length} variables, {bits} bits, {exprNodes exprs} expression nodes"
 
 private def circuitRow (c : Aiger.Circuit) : String :=

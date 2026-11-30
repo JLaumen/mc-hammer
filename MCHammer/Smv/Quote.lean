@@ -7,7 +7,8 @@ import Lean.Elab.Deriving.ToExpr
 
 Programs are quoted in packed form (`Smv.PackedProgram`) by the derived `ToExpr` instances, and
 `Smv.unquotePackedProgram?` inverts them on the terms they produce, without evaluating them
-(`Aiger/Quote` explains why). Untrusted: the quoted terms are what the theorem is about, and the kernel checks the proof
+(`Aiger/Quote` explains why); `smv_unfold` quotes a program as a literal, for proofs about its
+parts. Untrusted: the quoted terms are what the theorem is about, and the kernel checks the proof
 against them.
 -/
 
@@ -19,7 +20,12 @@ deriving instance ToExpr for Smv.Ty
 deriving instance ToExpr for Smv.UnOp
 deriving instance ToExpr for Smv.BinOp
 deriving instance ToExpr for Smv.Expr
+deriving instance ToExpr for Smv.Ltl
 deriving instance ToExpr for Smv.Spec
+deriving instance ToExpr for Smv.AssignKind
+deriving instance ToExpr for Smv.Choice
+deriving instance ToExpr for Smv.Assign
+deriving instance ToExpr for Smv.Program
 deriving instance ToExpr for Smv.PackedProgram
 
 namespace Smv.Unquote

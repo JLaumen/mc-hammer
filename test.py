@@ -138,7 +138,8 @@ def check_ltl(level, tmp, args):
     comments skipped) and a rejected block, no proof of `Correct` of a program that violates an LTL specification,
     `Correct` from every specification proved apart (without rIC3) and from a specification and a fact of each
     constraint section proved in Lean, `FAIRNESS` from a satisfied `G F c`, no `smv_valid` of an LTL specification,
-    an unbounded `integer` rejected (CLI, `mc_hammer`), compositions (a warning of an environment assumption,
+    an unbounded `integer` rejected (CLI, `mc_hammer`) and its rejected bounds, a counterexample through inferred
+    bounds, an `integer` input that its guards do not bound, compositions (a warning of an environment assumption,
     and none with an assumption that the component does not meet, an assumption in TRANS, a name assigned by both, a
     component assuming of its context, or a shared name of another type), and the depth-40 DEFINE chain, exponential
     without sharing."""
@@ -212,6 +213,22 @@ def check_ltl(level, tmp, args):
     expect("mc-hammer", run("lake", "exe", "mc-hammer", tmp / "counter.smv", ok=(2,)), unbounded)
     counter = f"def p : Smv.Program := smv {{\n{counter}}}\n"
     rejects(tmp, "unbounded", counter + "theorem t : p.Correct := by mc_hammer", unbounded)
+    # Its bounds: a name that is not an `integer`, an empty interval, a missing bound, bounds that do not cover the
+    # reachable states (the counter reaches 2).
+    rejects(tmp, "bounds", counter + "".join(f"example : p.Correct := by mc_hammer bounds {b}\n" for b in (
+        '[("x", 0, 2), ("y", 0, 1)]', '[("x", 2, 0)]', "[]", '[("x", 0, 1)]')),
+        "`y` is not an `integer` variable", "the interval of `x` is empty", "the `integer` variable `x` has no bound",
+        "does not prove that the bounds cover every reachable state")
+    # A counterexample of the program with inferred bounds refutes the program.
+    lean(lean_file(tmp, "bounded", "def p : Smv.Program := smv {\n  MODULE main\n  VAR x : integer;\n"
+                   "  ASSIGN init(x) := 0; next(x) := x + 1;\n  INVARSPEC x < 3\n}\n"
+                   "theorem t : p.Violates (.invar 0) := by mc_hammer bounds"))
+    # An `integer` input that a step out of a state where `a` is false does not bound, given or inferred.
+    rejects(tmp, "input", "def q : Smv.Program := smv {\n  MODULE main\n  VAR x : integer;\n"
+            "  IVAR n : integer; a : boolean;\n  ASSIGN init(x) := 0; next(x) := case a : n; TRUE : x; esac;\n"
+            "  TRANS a -> 0 <= n & n <= 3\n  INVARSPEC x <= 3\n}\n"
+            'example : q.Correct := by mc_hammer bounds [("x", 0, 3), ("n", 0, 3)]\n'
+            "example : q.Correct := by mc_hammer bounds", "failing for `n`", "`n` has no inferred bound")
     # The clients and arbiter of examples/smv/compose.lean, varied: an environment assumption that stays (warned), and
     # in one file the compositions that fail closed.
     text = Path("examples/smv/compose.lean").read_text()

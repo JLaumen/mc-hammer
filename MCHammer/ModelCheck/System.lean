@@ -34,6 +34,9 @@ structure ProgramGoal where
   program : Expr
   spec : Option Expr
   correct : Bool
+  /-- For a refutation, a program whose paths are paths of `program` (`P.bound b`), which rIC3
+  checks in its place; the counterexample is checked against `program`. -/
+  bounded : Option Expr
 
 /-- Recognize `P.Correct`, `P.Incorrect`, `¬ P.Correct`, `P.Satisfies s`, `P.Violates s`, and
 `¬ P.Satisfies s` for a program `P`. -/
@@ -41,13 +44,13 @@ def programGoal? (target : Expr) : Option ProgramGoal :=
   let negated := target.isAppOfArity ``Not 1
   let inner := if negated then target.appArg! else target
   if inner.isAppOfArity ``Smv.Program.Correct 1 then
-    some ⟨inner.appArg!, none, !negated⟩
+    some ⟨inner.appArg!, none, !negated, none⟩
   else if !negated && inner.isAppOfArity ``Smv.Program.Incorrect 1 then
-    some ⟨inner.appArg!, none, false⟩
+    some ⟨inner.appArg!, none, false, none⟩
   else if inner.isAppOfArity ``Smv.Program.Satisfies 2 then
-    some ⟨inner.appFn!.appArg!, some inner.appArg!, !negated⟩
+    some ⟨inner.appFn!.appArg!, some inner.appArg!, !negated, none⟩
   else if !negated && inner.isAppOfArity ``Smv.Program.Violates 2 then
-    some ⟨inner.appFn!.appArg!, some inner.appArg!, false⟩
+    some ⟨inner.appFn!.appArg!, some inner.appArg!, false, none⟩
   else none
 
 /-- The value of the program term `e` (`loadedValue`). -/
@@ -123,7 +126,7 @@ def assumedGoal (goal : ProgramGoal) : MetaM (ProgramGoal × (Expr → Expr)) :=
 expression `p`, from the new goal `∀ s, P.Typed s → p.holdsAt s = true`
 (`Smv.Program.satisfies_of_valid`). The kernel checks that `p` is the specification. -/
 def validGoal (goal : MVarId) : MetaM MVarId := do
-  let some ⟨P, some specExpr, true⟩ :=
+  let some ⟨P, some specExpr, true, _⟩ :=
       programGoal? (← instantiateMVars (← goal.getType)).consumeMData
     | throwError "smv_valid: the goal is not `P.Satisfies s` for a program `P`"
   let program ← programValue P
@@ -397,7 +400,7 @@ private def proveIncorrect (c : Context) : MetaM (Expr × Timings) := do
   -- The names and the layout that read a trace back are computed while rIC3 runs. `none` when
   -- the circuit is safe and live, `some none` for a trace that does not continue to a fair path.
   let decide (safe : Bool) : MetaM (Option (Option Refutation) × Timings) := do
-    let t ← inIOTask (translate program goal.program spec? safe)
+    let t ← inIOTask (translate program (goal.bounded.getD goal.program) spec? safe)
     let r ← ioTask (pure (reading t.p))
     let (violation, more) ← findViolation t.circuit.circuit (bothTarget t.circuit)
     let timings := #[(translatePhase t.q t.safe, t.nanos)] ++ more
@@ -438,7 +441,7 @@ private def proveIncorrect (c : Context) : MetaM (Expr × Timings) := do
 `P.Violates s` from a counterexample. -/
 def proveProgramGoal (goal : ProgramGoal) : MetaM (Expr × Timings) := do
   let started ← IO.monoNanosNow
-  let program ← programValue goal.program
+  let program ← programValue (goal.bounded.getD goal.program)
   let loaded ← IO.monoNanosNow
   let shown ← shortName goal.program "P"
   let spec? ← goal.spec.mapM fun specExpr => do
@@ -502,7 +505,7 @@ def proveComposeGoal? (target : Expr) : MetaM (Option (Expr × Timings)) := do
   let_expr Smv.Program.Correct P := target | return none
   let_expr Smv.Program.compose A B := P | return none
   checkComposition (← programValue A) (← programValue B) (← shortName A "A") (← shortName B "B")
-  let prove (part : Name) := proveProgramGoal ⟨mkApp2 (mkConst part) A B, none, true⟩
+  let prove (part : Name) := proveProgramGoal ⟨mkApp2 (mkConst part) A B, none, true, none⟩
   let (guarantee, timings) ← prove ``Smv.Program.guarantee
   let (context, more) ← prove ``Smv.Program.context
   return some (mkAppN (mkConst ``Smv.Program.correct_compose) #[A, B, guarantee, context],

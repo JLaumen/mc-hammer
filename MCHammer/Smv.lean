@@ -12,6 +12,8 @@ public import MCHammer.Smv.Translate
 public import MCHammer.Smv.Means
 public import MCHammer.Smv.Correct
 public import MCHammer.Smv.Compose
+public import MCHammer.Smv.Bound
+public import MCHammer.Smv.Infer
 public import MCHammer.Smv.Safety
 public import MCHammer.Smv.Witness
 public import MCHammer.Smv.Print
@@ -36,6 +38,8 @@ public import MCHammer.Smv.Elaborate
 * `Correct`: a safe and live circuit makes its program correct.
 * `Compose`: specifications and facts proved apart; a component in place of a program's
   assumptions.
+* `Bound`: bounds of unbounded integers that cover every path; `Infer`: their inference
+  (untrusted).
 * `Safety`: LTL specifications `G a → G b` as invariants, with monitors.
 * `Witness`: the compiled checks of counterexamples, which prove `Violates`.
 * `Print`: programs and traces in NuSMV's syntax, for messages.
