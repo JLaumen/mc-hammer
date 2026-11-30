@@ -3,15 +3,15 @@ import MCHammer.ModelCheck
 /-!
 # The `mc-hammer` command
 
-Model checks an AIGER model or an SMV program outside Lean, with one rIC3 run: a certificate is
-checked by `Checker.check`, which makes the circuit safe and live
-(`Checker.Verified.isSafe_and_isLive`, and for a program
+Model checks an AIGER model or an SMV program outside Lean, with one rIC3 run (up to three for a
+program with `G a → G b`: `checkProgram`): a certificate is checked by `Checker.check`, which makes
+the circuit safe and live (`Checker.Verified.isSafe_and_isLive`, and for a program
 `Smv.Program.correct_of_isSafe_and_isLive`); a counterexample is checked against the model
 (`Counterexample.checkUnsafe_spec`, `checkLasso_spec`) or the program
 (`Smv.Program.violates_of_refutesInvar`, `violates_of_refutesLtl`). `--each` checks each
-specification of a program on its own (`checkEach`). Given a Certifaiger witness as well, it
-checks that witness instead; `--unsafe` checks only the nine obligations, and `--dump` writes
-their CNFs.
+specification of a program on its own (`checkEach`). Given a Certifaiger witness as well, it checks
+that witness instead; `--unsafe` checks only the nine obligations, and `--dump`
+writes their CNFs.
 -/
 
 open MCHammer
@@ -33,11 +33,12 @@ private def usage : String :=
   "Options must precede the paths. The dump prefix is used literally: '--dump run-'\n" ++
   "writes run-reset.cnf through run-consistent.cnf.\n\n" ++
   "Given only a model (a file ending in .smv or .nusmv is read as an SMV program),\n" ++
-  "rIC3 (rIC3/target/release/ric3) runs once. Exit code 0 proves the model safe and live\n" ++
-  "(the program correct) from its checked certificate; 10 proves it unsafe or not live (a\n" ++
-  "specification violated) from a counterexample checked against the model (the program\n" ++
-  "itself); 1 means no answer was established. With --each, every specification is\n" ++
-  "checked alone and reported; exit 10 when one is violated, 1 when one is undecided.\n\n" ++
+  "rIC3 (rIC3/target/release/ric3) runs once, up to three times for an SMV program\n" ++
+  "with G a -> G b specifications. Exit code 0 proves the model safe and live (the program\n" ++
+  "correct) from its checked certificate; 10 proves it unsafe or not live (a specification\n" ++
+  "violated) from a counterexample checked against the model (the program itself); 1 means\n" ++
+  "no answer was established. With --each, every specification is checked alone and\n" ++
+  "reported; exit 10 when one is violated, 1 when one is undecided.\n\n" ++
   "Given a witness, success proves the parsed model safe and live; with --unsafe, it\n" ++
   "establishes only the nine certificate obligations.\n" ++
   "The default solver is searched beside this executable and the Lean toolchain.\n" ++
@@ -185,31 +186,34 @@ private def checkCircuit (o : Options) (c : Aiger.Circuit) : ExceptT UInt8 IO Un
     {if v.loop.isNone then "safety" else "justice"} property {v.index}"
   throw 10
 
-/-- Model check an SMV program: the correctness of its circuit proves the program's
-(`Smv.Program.correct_of_isSafe_and_isLive`); a counterexample for the circuit is read back as a
-path of the program (`refutation`) and checked against the program. `claim` is what success
-proves, `describe` names a violated specification. -/
+/-- Model check an SMV program: through `safety` first, whose correctness proves the program's
+(`Smv.Program.correct_of_safety`); a counterexample for its circuit is read back as a path of the
+program (`refutation`) and checked against the program. A trace to the invariant of `G a → G b`
+that does not continue to a fair path leaves the decision to the circuit without `safety`.
+`claim` is what success proves, `describe` names a violated specification. -/
 private def checkProgram (o : Options) (P : Smv.Program) (claim := "the program is correct")
     (describe : Smv.Spec → Option String := P.describe?) : ExceptT UInt8 IO Unit := do
-  let started ← IO.monoNanosNow
-  let c := Smv.toAiger P
-  let _ ← (IO.lazyPure fun _ => c.ands.size : IO Nat)
-  printTimings #[("translate program", ← elapsedSince started)]
-  let some counterexample ← decide o c
-    | IO.println s!"verified: {claim}"; return
-  let v ← match replay c counterexample with
-    | .ok v => pure v
-    | .error error => fail 1 error
-  let some r := refutation P (reading P) v
-    | fail 1 "mc-hammer could not read the counterexample back as a path of the program"
-  let i := match r.spec with | .invar i | .ltl i => i
-  let accepted := match r.lasso with
-    | none => P.refutesInvar i r.names r.values
-    | some (loop, guesses) => P.refutesLtl i r.names r.values loop guesses
-  unless accepted do fail 1 "mc-hammer rejected the counterexample as a path of the program"
-  IO.println s!"verified counterexample: {(describe r.spec).getD "a specification"} is \
-    violated\n{P.showTrace r.names r.values (r.lasso.map (·.1))}"
-  throw 10
+  for safe in if converts P then [true, false] else [false] do
+    let started ← IO.monoNanosNow
+    let p := if safe then P.safety else P
+    let c := Smv.toAiger p
+    let _ ← (IO.lazyPure fun _ => c.ands.size : IO Nat)
+    printTimings #[(translatePhase P safe, ← elapsedSince started)]
+    let some counterexample ← decide o c
+      | IO.println s!"verified: {claim}"; return
+    let v ← orFail 1 (IO.ofExcept (replay c counterexample))
+    let (refuted, timings) ← refutation P safe (reading p) v
+    printTimings timings
+    let some r := refuted | continue
+    let i := match r.spec with | .invar i | .ltl i => i
+    let accepted := match r.lasso with
+      | none => P.refutesInvar i r.names r.values
+      | some (loop, guesses) => P.refutesLtl i r.names r.values loop guesses
+    unless accepted do fail 1 "mc-hammer rejected the counterexample as a path of the program"
+    IO.println s!"verified counterexample: {(describe r.spec).getD "a specification"} is \
+      violated\n{P.showTrace r.names r.values (r.lasso.map (·.1))}"
+    throw 10
+  fail 1 "the counterexample does not continue to a fair path"
 
 /-- Model check each specification `s` of `P` as `P.only s`, whose correctness is `s`'s
 (`Smv.Program.satisfies_iff_only`): fails with 10 when one is violated and the others decided, 1

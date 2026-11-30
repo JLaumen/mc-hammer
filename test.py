@@ -57,7 +57,8 @@ def run(*cmd: str | Path, capped: bool = False, ok: tuple[int, ...] = (0,)) -> s
 
 def lean(path: Path, capped: bool = False) -> str:
     """Elaborate a Lean file; every theorem it prints axioms for must use only trusted ones, and every `mc_hammer`
-    call runs rIC3 at most once per program it proves (a composition proves two)."""
+    call runs rIC3 at most once per program it proves (a composition proves two), and once more for the circuit
+    without `safety` when a trace does not continue to a fair path."""
     out = run("lake", "lean", path, capped=capped)
     if "sorry" in out:
         raise Failed(f"{path} uses sorry")
@@ -68,7 +69,8 @@ def lean(path: Path, capped: bool = False) -> str:
     # The `rIC3` timing lines of one call: one run per program, or per circuit goal.
     for call in out.split("mc_hammer total:")[:-1]:
         programs = len(re.findall(r"^mc_hammer load program: ", call, re.M))
-        if len(re.findall(r"^mc_hammer rIC3: ", call, re.M)) > max(1, programs):
+        again = len(re.findall(r"^mc_hammer translate program without safety: ", call, re.M))
+        if len(re.findall(r"^mc_hammer rIC3: ", call, re.M)) > max(1, programs) + again:
             raise Failed(f"{path}: an mc_hammer call ran rIC3 more than once")
     return out
 
@@ -130,14 +132,16 @@ def check_aiger(level, tmp, args):
 
 def check_ltl(level, tmp, args):
     """SmvDemo.lean and examples/smv/. Correctness: Lean unit tests (the SMV reader, rejected inputs including CTL, the packed form), the `mc-hammer` CLI
-    on an incorrect program (also each specification alone, `--each`) and on a lasso through `X`, a violated
-    invariant of a program written in place (`smv { … }`, braces in comments skipped) and a rejected block, no proof
-    of `Correct` of a program that violates an LTL specification, `Correct` from every specification proved apart
-    (without rIC3) and from a specification and a fact of each constraint section proved in Lean, `FAIRNESS` from a
-    satisfied `G F c`, no `smv_valid` of an LTL specification, an unbounded `integer` rejected (CLI, `mc_hammer`),
-    compositions (a warning of an environment assumption, and none with an assumption that the component does not
-    meet, an assumption in TRANS, a name assigned by both, a component assuming of its context, or a shared name of
-    another type), and the depth-40 DEFINE chain, exponential without sharing."""
+    on an incorrect program (also each specification alone, `--each`) and on a lasso through `X`, `G a → G b` refuted
+    by a trace continued to a lasso (CLI, no `Correct` but the lasso shown) and proved after a trace to a deadlock
+    (CLI, `Correct`, no `Incorrect`), a violated invariant of a program written in place (`smv { … }`, braces in
+    comments skipped) and a rejected block, no proof of `Correct` of a program that violates an LTL specification,
+    `Correct` from every specification proved apart (without rIC3) and from a specification and a fact of each
+    constraint section proved in Lean, `FAIRNESS` from a satisfied `G F c`, no `smv_valid` of an LTL specification,
+    an unbounded `integer` rejected (CLI, `mc_hammer`), compositions (a warning of an environment assumption,
+    and none with an assumption that the component does not meet, an assumption in TRANS, a name assigned by both, a
+    component assuming of its context, or a shared name of another type), and the depth-40 DEFINE chain, exponential
+    without sharing."""
     if level != "correctness":
         return run_suite("ltl")
     run("lake", "exe", "tests", "ltl")
@@ -146,11 +150,25 @@ def check_ltl(level, tmp, args):
     out = run("lake", "exe", "mc-hammer", "--each", "examples/smv/mutex_starve.smv", ok=(10,))
     if (out.count(" holds\n"), out.count(" is violated\n")) != (2, 2):
         raise Failed(f"`mc-hammer --each` did not report 2 holding and 2 violated specifications:\n{out[-2000:]}")
+    # `G a → G b` as an invariant: a trace to `¬ b` continues to a lasso (`guard`); one that ends in a deadlock
+    # (`stuck`) leaves the decision to the circuit without `safety`.
+    guard = ("MODULE main\n  VAR x : 0..3; a : boolean;\n"
+             "  ASSIGN init(x) := 0; next(x) := case x < 3 : x + 1; TRUE : x; esac;\n"
+             "  LTLSPEC NAME bounded := G a -> G x < 2\n")
+    stuck = ("MODULE main\n  VAR x : 0..2;\n  INIT x = 0\n"
+             "  TRANS x = 0 & next(x) in {0, 1} | x = 2 & next(x) = 2\n  LTLSPEC NAME never := G x != 1\n")
     # A lasso of period 2 through `X`: the tableau's guesses read back for it are those of the canonical run.
     alternate = ("MODULE main\n  VAR b : boolean;\n  ASSIGN init(b) := FALSE; next(b) := !b;\n"
                  "  LTLSPEC NAME steady := G (b -> X b)\n")
-    (tmp / "alternate.smv").write_text(alternate)
-    run("lake", "exe", "mc-hammer", str(tmp / "alternate.smv"), ok=(10,))
+    for name, text, code in (("guard", guard, 10), ("stuck", stuck, 0), ("alternate", alternate, 10)):
+        (tmp / f"{name}.smv").write_text(text)
+        run("lake", "exe", "mc-hammer", str(tmp / f"{name}.smv"), ok=(code,))
+    lean(lean_file(tmp, "unstuck", f"def stuck : Smv.Program := smv {{\n{stuck}}}\n"
+                   "theorem unstuck : stuck.Correct := by mc_hammer"))
+    rejects(tmp, "stuck", f"def stuck : Smv.Program := smv {{\n{stuck}}}\n"
+            "theorem t : stuck.Incorrect := by mc_hammer", "satisfies its specifications")
+    rejects(tmp, "unguarded", f"def guard : Smv.Program := smv {{\n{guard}}}\n"
+            "theorem t : guard.Correct := by mc_hammer", "-- Loop starts here")
     # Written in place: braces nest, and those in comments are skipped.
     lean(lean_file(tmp, "flip", "def flip : Smv.Program := smv {\n  MODULE main -- }\n  VAR x : boolean; /-- } --/\n"
                    "  ASSIGN init(x) := {FALSE}; next(x) := !x;\n  INVARSPEC NAME stays := !x\n}\n"

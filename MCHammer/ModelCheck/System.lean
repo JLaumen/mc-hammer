@@ -13,7 +13,10 @@ from a counterexample that rIC3 finds for `Smv.toAiger q` and that a compiled ch
 `P` itself (`Smv.Program.refutesInvar`, `Smv.Program.refutesLtl`). Messages name the specification
 that a counterexample violates, and show it as an SMV trace (`Smv.Program.showTrace`). Safety
 property `i` and justice property `j` of the circuit are the program's invariant specification `i`
-and LTL specification `j`.
+and LTL specification `j`. With LTL specifications `G a → G b`, or one with fairness premises, the
+circuit is that of `q.safety` (`Smv.Program.correct_of_safety`), and a trace to such an invariant
+is continued by a second rIC3 run to a fair lasso of `q` (`completion`); a trace that does not
+continue leaves the goal to the circuit of `q` itself.
 
 Loading the program and the translation run in tasks, as `inTask` explains, so that they do not
 count against `maxHeartbeats`; the translation starts its rIC3 run as soon as it finishes.
@@ -207,14 +210,46 @@ def reading (p : Smv.Program) : Reading :=
   let names := q.names
   (recoding, names, q.layout names)
 
-/-- The refutation of a specification of `q` from a violation `v` of the circuit of `q`, read with
-`r`. Untrusted: the refutation is checked against the program. -/
-def refutation (q : Smv.Program) (r : Reading) (v : Violation) : Option Refutation :=
+/-- `q` started where its state variables have the values `row` (of `names`), under `INVAR a`,
+with the one specification `FALSE`: its lassos continue a path of `q` that ends there and on
+which `a` holds from there on. -/
+def completion (q : Smv.Program) (a : Option Smv.Expr) (names : List Nat) (row : List Int) :
+    Smv.Program :=
+  let vars := q.vars.map Prod.fst
+  { q with
+    assigns := q.assigns.filter (·.kind != .init)
+    init := (names.zip row).filterMap fun (x, v) =>
+      if vars.contains x then some (.bin .eq (.var x) (.const v)) else none
+    invar := q.invar ++ a.toList
+    invarSpecs := [], ltlSpecs := [.atom (.const 0)], specNames := [] }
+
+/-- The refutation of a specification of `q` from a violation `v` of the circuit of `q.safety`
+(`safe`) or `q`, read with `r`. A trace to the invariant of `G a → G b` is not a refutation: it is
+completed to a lasso by a second rIC3 run on its `completion`, and is `none` when there is none.
+Untrusted: the refutation is checked against the program. -/
+def refutation (q : Smv.Program) (safe : Bool) (r : Reading) (v : Violation) :
+    IO (Option Refutation × Timings) := do
   let (recoding, names, lay) := r
   let values := traceValues recoding lay names v.rows
-  match v.loop with
-  | some loop => Refutation.ofLasso q v.index names values loop
-  | none => some ⟨.invar v.index, names, values, none⟩
+  if let some loop := v.loop then
+    let kept := (List.range q.ltlSpecs.length).filter fun j =>
+      !safe || (q.ltlSpecs.getD j default).guarded?.isNone
+    return (Refutation.ofLasso q (kept.getD v.index 0) names values loop, #[])
+  let n := q.invarSpecs.length
+  if !safe || v.index < n then return (some ⟨.invar v.index, names, values, none⟩, #[])
+  let some (j, a, _) := q.guarded[v.index - n]? | return (none, #[])
+  let started ← IO.monoNanosNow
+  let C := completion q a names (values.getLastD [])
+  let circuit := Smv.toAiger C
+  let (result, _) ← runRIC3 circuit
+  let timings := #[("complete trace", ← elapsedSince started)]
+  let .counterexample counterexample _ := result | return (none, timings)
+  let .ok w := replay circuit counterexample | return (none, timings)
+  let some loop := w.loop | return (none, timings)
+  let (recodingC, namesC, layC) := reading C
+  let path := (traceValues recoding lay namesC v.rows).dropLast
+  let lasso := traceValues recodingC layC namesC w.rows
+  return (Refutation.ofLasso q j namesC (path ++ lasso) (path.length + loop), timings)
 
 /-- A proof of `programExpr.Violates s` from a refutation `r` of the specification `s`, checked
 against the program that `programExpr` denotes (`Smv.Program.refutesInvar`,
@@ -231,10 +266,14 @@ private def violationProof (programExpr : Expr) (s : Smv.Spec) (r : Refutation) 
 
 /-! ## Translating the targets -/
 
-/-- A program `q` that rIC3 checks, its term, and its circuit `Smv.toAiger q`. -/
+/-- A program `q` that rIC3 checks, its term, and the circuit `Smv.toAiger p` of `p`, which is
+`q.safety` when `safe` and `q` otherwise. -/
 structure Translated where
   q : Smv.Program
   qExpr : Expr
+  safe : Bool
+  p : Smv.Program
+  pExpr : Expr
   circuit : Target
   /-- The time that the translation took, in nanoseconds. -/
   nanos : Nat
@@ -245,19 +284,34 @@ private def checked (program : Smv.Program) : Option Smv.Spec → Smv.Program
   | none => program
   | some s => program.only s
 
+/-- `safety` changes `q`: it has a specification `G a → G b`, or one LTL specification with
+fairness premises (`Smv.Ltl.premised?`). -/
+def converts (q : Smv.Program) : Bool :=
+  !q.guarded.isEmpty || match q.ltlSpecs with
+    | [φ] => φ.premised?.isSome
+    | _ => false
+
+/-- The name of the phase that translates `q`, through `safety` when `safe`; `without safety`
+marks the second translation of a program with `G a → G b`, after a trace that does not continue
+to a fair path. -/
+def translatePhase (q : Smv.Program) (safe : Bool) : String :=
+  if !safe && converts q then "translate program without safety" else "translate program"
+
 /-- The program that rIC3 checks for a goal about specification `spec?` of `program`, whose term
-is `programExpr`, translated. -/
-private def translate (program : Smv.Program) (programExpr : Expr) (spec? : Option Smv.Spec) :
-    IO Translated := do
+is `programExpr`, translated, through `safety` when `safe`. -/
+private def translate (program : Smv.Program) (programExpr : Expr) (spec? : Option Smv.Spec)
+    (safe : Bool) : IO Translated := do
   if let some e := program.unboundedError? then throw (IO.userError e)
   let started ← IO.monoNanosNow
   let q := checked program spec?
   let qExpr := match spec? with
     | none => programExpr
     | some s => mkApp2 (mkConst ``Smv.Program.only) programExpr (toExpr s)
-  let circuit := Smv.toAiger q
+  let (p, pExpr) := if safe then (q.safety, mkApp (mkConst ``Smv.Program.safety) qExpr)
+    else (q, qExpr)
+  let circuit := Smv.toAiger p
   let _ ← IO.lazyPure fun _ => circuit.ands.size
-  return { q, qExpr, circuit := ⟨mkApp (mkConst ``Smv.toAiger) qExpr, circuit⟩
+  return { q, qExpr, safe, p, pExpr, circuit := ⟨mkApp (mkConst ``Smv.toAiger) pExpr, circuit⟩
            nanos := ← elapsedSince started }
 
 /-! ## The goals -/
@@ -287,11 +341,13 @@ def ref (c : Context) (s : Smv.Spec) : String :=
   | none => s!"({s.toLean})"
 
 /-- The explanation of a counterexample for the circuit of `t`, which refutes the goal `claim`,
-read back as a refutation of the checked program `t.q` (`refutation`) and shown as a trace. -/
-def refutedBy (c : Context) (t : Translated) (claim : String)
+read back as a refutation of the checked program `t.q` (`refutation`) and shown as a trace.
+`incomplete` is set when the trace does not continue to a fair path. -/
+def refutedBy (c : Context) (t : Translated) (claim : String) (incomplete : IO.Ref Bool)
     (counterexample : Aiger.Counterexample) : IO (Option String) := do
   let .ok v := violation t.circuit.circuit counterexample | return none
-  let some r := refutation t.q (reading t.q) v | return none
+  let some r := (← refutation t.q t.safe (reading t.p) v).1
+    | incomplete.set true; return some "the trace does not continue to a fair path"
   let s := c.spec?.getD r.spec
   return s!"{c.describe s} is violated, so {claim} cannot be proved; use \
     `{c.shown}.Violates {c.ref s}` to verify the counterexample:\n\
@@ -313,12 +369,20 @@ private def proveCorrect (c : Context) : MetaM (Expr × Timings) := do
     | some s => s!"`{shown}.Satisfies {c.ref s}`"
   -- The target is translated in a task, and its rIC3 run starts as soon as its circuit is ready.
   let solver ← solverConfig
-  let (t, pending) ← inIOTask do
-    let t ← translate program goal.program spec?
-    return (t, ← startBoth solver t.circuit)
-  let (proof, more) ← finishBoth t.circuit pending (c.refutedBy t claim)
-  let hc := mkApp2 (mkConst ``Smv.Program.correct_of_isSafe_and_isLive) t.qExpr proof
-  let timings := loading.push ("translate program", t.nanos) ++ more
+  let incomplete ← IO.mkRef false
+  let attempt (safe : Bool) : MetaM (Expr × Timings) := do
+    let (t, pending) ← inIOTask do
+      let t ← translate program goal.program spec? safe
+      return (t, ← startBoth solver t.circuit)
+    let (proof, more) ← finishBoth t.circuit pending (c.refutedBy t claim incomplete)
+    let hc := mkApp2 (mkConst ``Smv.Program.correct_of_isSafe_and_isLive) t.pExpr proof
+    return (if t.safe then mkApp2 (mkConst ``Smv.Program.correct_of_safety) t.qExpr hc else hc,
+      loading.push (translatePhase t.q t.safe, t.nanos) ++ more)
+  -- A trace to the invariant of `G a → G b` need not continue to a fair path: then the circuit
+  -- without `safety` decides.
+  let (hc, timings) ← if converts (checked program spec?) then
+      try attempt true catch e => if ← incomplete.get then attempt false else throw e
+    else attempt false
   match spec? with
   | none => return (hc, timings)
   | some s => return (mkApp3 (mkConst ``Smv.Program.satisfies_of_correct_only) goal.program
@@ -330,13 +394,24 @@ private def proveIncorrect (c : Context) : MetaM (Expr × Timings) := do
   if c.generic && program.specs.isEmpty then
     throwError "`{shown}` has no specifications, so it is vacuously correct and \
       `{shown}.Incorrect` cannot be proved"
-  -- The names and the layout that read a trace back are computed while rIC3 runs.
-  let t ← inIOTask (translate program goal.program spec?)
-  let r ← ioTask (pure (reading t.q))
-  let (violation, more) ← findViolation t.circuit.circuit (bothTarget t.circuit)
-  let timings := #[("translate program", t.nanos)] ++ more
-  let refuted ← violation.mapM fun (v, _) => do
-    return refutation t.q (← ofExcept (← IO.wait r)) v
+  -- The names and the layout that read a trace back are computed while rIC3 runs. `none` when
+  -- the circuit is safe and live, `some none` for a trace that does not continue to a fair path.
+  let decide (safe : Bool) : MetaM (Option (Option Refutation) × Timings) := do
+    let t ← inIOTask (translate program goal.program spec? safe)
+    let r ← ioTask (pure (reading t.p))
+    let (violation, more) ← findViolation t.circuit.circuit (bothTarget t.circuit)
+    let timings := #[(translatePhase t.q t.safe, t.nanos)] ++ more
+    let some (v, _) := violation | return (none, timings)
+    let (refuted, more) ← inIOTask (refutation t.q t.safe (← ofExcept (← IO.wait r)) v)
+    return (some refuted, timings ++ more)
+  let (refuted, timings) ← decide (converts (checked program spec?))
+  -- A trace to the invariant of `G a → G b` that does not continue to a fair path: the circuit
+  -- without `safety` decides.
+  let (refuted, timings) ← match refuted with
+    | some none => do
+        let (refuted, more) ← decide false
+        pure (refuted, timings ++ more)
+    | _ => pure (refuted, timings)
   let timings := loading ++ timings
   let some (some r) := refuted
     | let (holds, goalName, use) := match spec? with
