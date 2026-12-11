@@ -7,7 +7,7 @@ import Lean.PrettyPrinter
 /-!
 # Terms for `mc_hammer`
 
-What the proofs of goals (`ModelCheck/Circuit`, `System`) share: timings, tasks, the
+What the proofs of goals (`ModelCheck/Circuit`, `System`, `Machine`) share: timings, tasks, the
 values of terms, and the compiled checks, which enter the proof term as axioms `check = true` of
 `Lean.Meta.nativeEqTrue` (`nativeCheck`), the machinery of `native_decide`, which compiles and runs
 the term `check` itself; they rely on Lean's compiler and runtime. Everything else is checked by

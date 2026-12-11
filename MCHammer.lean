@@ -16,3 +16,4 @@ public import MCHammer.Solver
 public import MCHammer.Checker
 public import MCHammer.Counterexample
 public import MCHammer.Smv
+public import MCHammer.Machine
