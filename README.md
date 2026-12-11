@@ -15,6 +15,7 @@ mc-hammer proves safety and liveness of AIGER circuits and SMV programs in Lean 
 lake build
 lake lean AigerDemo.lean     # circuits: IsSafe, IsLive, IsUnsafe, IsNotLive
 lake lean SmvDemo.lean       # programs: Correct, Incorrect, Satisfies, Violates (Peterson's mutual exclusion)
+lake lean MachineDemo.lean   # machines written in Lean: Always, AlwaysUnder
 ```
 
 `examples/aiger` has the demo's circuits: a safe one (`philosophers.aag`, two dining philosophers), a live one (`arbiter.aag`, a two-client arbiter with two justice properties and a fairness constraint), and a counterexample of each (`arbiter_unsafe.aag`, `philosophers_naive.aag`). The other examples are small systems, one per file, each showing what the demos do not (`lake lean examples/smv/crossing.lean`):
@@ -28,6 +29,8 @@ lake lean SmvDemo.lean       # programs: Correct, Incorrect, Satisfies, Violates
 | `smv/handshake.lean` | a client and a multiplier server (`handshake.smv`) | an `Invariant` proved in Lean; rIC3 takes over a minute without it |
 | `smv/compose.lean` | a round-robin arbiter and two clients | a component in place of a program's assumptions |
 | `smv/accounts.lean` | transfers between two accounts | `integer` variables: given and inferred bounds, `within`, a counterexample |
+| `machine/thermostat.lean` | a thermostat | `Int` and `Nat` fields, numbers in the input, `within` |
+| `machine/fifo.lean`, `regfile.lean`, `arbiter.lean` | a FIFO, a register file, a round-robin arbiter | sizes set by `local notation`, to scale them |
 
 `lake lean` uses the precompiled tactics; `lake env lean` interprets them, which is much slower on large inputs.
 
@@ -50,9 +53,24 @@ theorem u : P.Correct := by mc_hammer
 theorem v : P.Violates (P.spec "name") := by mc_hammer
 ```
 
+Lean machines (`Machine σ ι`, a reset and a transition function) over bit-representable types:
+
+```lean
+structure Fifo where
+  head : BitVec 8
+  count : BitVec 3
+
+def m : Machine Fifo Bool := ⟨⟨0, 0⟩, fun s push => …⟩
+theorem w : m.Always fun s _ => s.count ≤ 4 := by mc_hammer
+theorem x : m.AlwaysUnder A G := by mc_hammer [helper₁, helper₂]   -- definitions to unfold
+theorem u : room.Always fun s _ => s.temp ≤ 24 := by mc_hammer bounds [("temp", 17, 24)]  -- Int
+```
+
 Circuit goals: `IsSafe`, `IsLive`, `IsSafe ∧ IsLive`, `IsUnsafe` (`¬ IsSafe`), `IsNotLive` (`¬ IsLive`). Program goals: `Correct`, `Incorrect` (`¬ Correct`), and for one specification `Satisfies` and `Violates` (`¬ Satisfies`).
 
 Facts and specifications proved in Lean: in a goal `P.Correct`, a hypothesis that `c` holds in the first state of every run (`P.Initially c`), in every reachable state (`P.Invariant c`), on every step (`P.StepInvariant c`), or infinitely often on every fair run (`P.InfinitelyOften c`) adds `c` to `INIT`, `INVAR`, `TRANS`, or `FAIRNESS`, which keeps every run of `P`. A hypothesis `P.Satisfies s` removes `s` from what rIC3 checks and is a fact too: an invariant `p` goes to `INVAR`, a `G F c` puts `c` in `FAIRNESS`. When no specification is left, rIC3 does not run. `smv_valid` turns `P.Satisfies s`, for an invariant `p`, into `∀ t, P.Typed t → p.holdsAt t = true`. A `TRANS` fact rarely helps rIC3: the circuit lifts `TRANS` in a run's last state.
+
+Machine goals: `m.Always G` (`G` holds of the state and input of every cycle of every run), `m.AlwaysUnder A G` (in every cycle up to which `A` has held, that cycle included), for `m` that unfolds to `Machine.mk init next` over `BitVec`, `Bool`, `Unit`, `Int`, `Nat`, and products and structures of these. `mc_hammer` reflects the machine into terms over its packed state and input: it unfolds the definitions named in `mc_hammer [f, …]` and the head constants of `next`, `G`, and `A`, normalizes with `bv_decide`'s simp set (`bv_normalize`), and reads the result as bit-vector operations (`+ * / %`, bitwise and Boolean operators, shifts, rotations, `++`, `extractLsb'`, `replicate`, `==`, `<`, `getLsbD`, `if`) and numeric ones on `Int` and `Nat` (`+ - * / %` as Lean rounds them, `Nat` subtraction stopping at 0, `min`, `max`, negation, `< ≤ =`, `if`, a `Nat` as an `Int`, `toInt` and `toNat` of a word, `BitVec.ofInt`, `BitVec.ofNat`), the latter blasted exactly as programs' integers are (`Smv/Bits`). An `Int` or `Nat` field needs an interval, `mc_hammer bounds [("path", lo, hi), …]` with the field's path (`fst`, `snd` in a pair; `input`, `input.fst`, … in the input): it is stored in the bits the interval needs. rIC3 proves that no run leaves the intervals of the state, with the property (the bad bit also fires when the next state leaves them), so an interval need only hold on the reachable states; `omega` or `grind` proves that the assumption `A` of `m.AlwaysUnder A G` keeps the input in its intervals in states in theirs, and a number in the input needs such a goal. `… within [("path", lo, hi), …]` adds a box of the state's numbers that rIC3 checks as an invariant in the same way, so the input's intervals need only follow in states in the box. The kernel checks the reflection lemmas, and rIC3 the circuit of the reflected machine (`Machine/Circuit.lean`, proved against the reflected terms). A failed goal lists the run that violates it, its states and inputs shown with `Repr`. The reflection lemmas cost kernel time proportional to the transition function, so the route suits small and medium machines. Ported from hwlib's removed `MealyToBtor2`.
 
 Composition goal: `(P.compose Q).Correct` for a component `Q`, which is `P` and `Q` together, with the variables of the same identifier shared, the constraints of both, and `P`'s specifications, without `P`'s assumptions about `Q`: its `INVAR` constraints that read a variable `Q` assigns. It is proved from `(P.guarantee Q).Correct` (`Q` meets the assumptions, which are its specifications there) and `(P.context Q).Correct` (`P` under its assumptions), one rIC3 run each; `Q` needs no specifications of its own. A shared variable has one type and is assigned by at most one of them, `Q` constrains none that `P` assigns, and `P` constrains those that `Q` assigns only in `INVAR` assumptions; a warning lists the constraints on variables that neither assigns, which the composition keeps as assumptions of its environment. A failed goal reports the violated property and shows a counterexample (an AIGER witness, or a NuSMV-style trace).
 
@@ -101,19 +119,20 @@ Each was kept after an ablation, judged on time, then peak memory, then generate
 - **rIC3**: `general` checks several acceptance budgets at once, one IC3 worker each, and without fairness each justice group alone beside all groups together, merging the groups' certificates; the liveness portfolio runs `general` beside `rlive` and `l2s`.
 - **Counterexamples**: checked natively, a circuit's trace on a trie of bit columns, a program's evaluating shared subexpressions once.
 - **Tactic layer**: circuits and programs are quoted packed, a program's expressions as node tables that decode to shared objects; native phases run in tasks, outside `maxHeartbeats`; the coverage proofs of `mc_hammer bounds` run in parallel, one task per bound, and inference keys expressions by identity.
+- **Machines**: the unfolded `pack`, `unpack`, and `valid` of the packing are built directly, not unfolded by `dsimp` (which grew as the square of the fields); the normal form is reified once per shared subterm, and each node is blasted once (`Term.share`), with one cache for the next-state word, the bad bit, and the constraint.
 - **Parsers**: parallel lexing, operator tables, literal hot tokens, an interner keyed by an in-place hash.
 
 ## Trust
 
-rIC3, CaDiCaL, the parsers, the packing encoders, and the readers of quoted terms are untrusted; a theorem rests on the specifications (`MCHammer/Aiger/Semantics.lean`, `MCHammer/Smv/Semantics.lean`), Lean's kernel, and the compiled checks, axioms of Lean's `nativeEqTrue` (the machinery of `native_decide`) that `#print axioms` lists. `ASSURANCE.md` gives the argument.
+rIC3, CaDiCaL, the parsers, the packing encoders, and the readers of quoted terms are untrusted; a theorem rests on the specifications (`MCHammer/Aiger/Semantics.lean`, `MCHammer/Smv/Semantics.lean`, `MCHammer/Machine/Semantics.lean`), Lean's kernel, and the compiled checks, axioms of Lean's `nativeEqTrue` (the machinery of `native_decide`) that `#print axioms` lists. `ASSURANCE.md` gives the argument.
 
 ## Development
 
-`python3 test.py` runs the checks (`--list` shows them). Each suite, `aiger` and `ltl` (naming one selects it), has two levels. Easy, the default, runs the suite's demo and examples through `mc_hammer`. Correctness (`--level correctness`) tests what easy does not reach: the Lean unit tests (`lake exe tests aiger|ltl`: the readers and the inputs they reject, the packed forms of circuits and programs, `Aig` builders and `Smv/Bits` expressions, the CNF encoding against CaDiCaL, checker input and small certificates), the `mc-hammer` CLI (accepts rIC3 certificates, rejects a mismatched witness, model checks circuits and programs), `mc_hammer` failing closed (an unsafe circuit, a violated LTL specification, compositions that break their rules), and the depth-40 DEFINE chain (sharing). The demos, examples, and the chain run in an 8 GB, 900 s systemd scope where `systemd-run` exists.
+`python3 test.py` runs the checks (`--list` shows them). Each suite, `aiger`, `ltl`, and `machine` (naming one selects it), has two levels. Easy, the default, runs the suite's demo and examples through `mc_hammer`. Correctness (`--level correctness`) tests what easy does not reach: the Lean unit tests (`lake exe tests aiger|ltl`: the readers and the inputs they reject, the packed forms of circuits and programs, `Aig` builders and `Smv/Bits` expressions, the CNF encoding against CaDiCaL, checker input and small certificates), the `mc-hammer` CLI (accepts rIC3 certificates, rejects a mismatched witness, model checks circuits and programs), `mc_hammer` failing closed (an unsafe circuit, a violated LTL specification, compositions that break their rules, machine goals that do not hold or do not reflect), and the depth-40 DEFINE chain (sharing). The demos, examples, and the chain run in an 8 GB, 900 s systemd scope where `systemd-run` exists.
 
 `load_aiger`, `load_smv`, and `mc_hammer` print the time of each phase and the sizes of the target, of rIC3's answer, and of the proof term. `python3 test.py profile` measures the demos and examples with them (`--repeat N` for medians, `--csv` for a table) and times the checker alone on rIC3's certificates of the example circuits; `--compare` compares two such tables. `lake exe tests sizes FILE…` prints the generated sizes of programs and circuits.
 
-The library is `MCHammer/`: `Aiger/` (circuits, reader, semantics), `Aig` and `Cnf` (AND graphs and their proved CNF encoding), `Obligations/` and `Checker` (the nine certificate obligations and their soundness), `LRAT` and `Solver` (CaDiCaL and LRAT checking), `Counterexample/` (traces and their checks), `Smv/` (the SMV language, its semantics, and the verified translation to circuits), and `ModelCheck/` with `ModelCheck.lean` (the tactics). `Main.lean` is the CLI, `MCHammer/Tests/` the Lean unit tests.
+The library is `MCHammer/`: `Aiger/` (circuits, reader, semantics), `Aig` and `Cnf` (AND graphs and their proved CNF encoding), `Obligations/` and `Checker` (the nine certificate obligations and their soundness), `LRAT` and `Solver` (CaDiCaL and LRAT checking), `Counterexample/` (traces and their checks), `Smv/` (the SMV language, its semantics, and the verified translation to circuits), `Machine/` (Lean machines and their circuits), and `ModelCheck/` with `ModelCheck.lean` (the tactics). `Main.lean` is the CLI, `MCHammer/Tests/` the Lean unit tests.
 
 ## License
 

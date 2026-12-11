@@ -10,8 +10,8 @@ import MCHammer.Counterexample.Quote
 (`solveCertificate`, `buildSafeProof`); `c.IsUnsafe` or `¬ c.IsSafe`, and `c.IsNotLive` or
 `¬ c.IsLive`, from an rIC3 counterexample, for liveness a lasso, that mc-hammer replays and checks
 (`Violation`). `IsSafe` for a circuit without safety properties and `IsLive` for one without
-justice properties hold vacuously, without rIC3. The circuits of programs are decided the same
-way (`ModelCheck/System`), so the functions here take a `Target`:
+justice properties hold vacuously, without rIC3. The circuits of programs and machines are decided
+the same way (`ModelCheck/System`, `ModelCheck/Machine`), so the functions here take a `Target`:
 the circuit's term and its value, built together.
 
 `solveCertificate` runs `Checker.prepare` on `PackedInput.decode model packed` to give CaDiCaL its
@@ -393,7 +393,8 @@ def proveCircuitGoal (target : Expr) : MetaM (Expr × Timings) := do
     else throwError "mc_hammer supports the goals `c.IsSafe`, `c.IsLive`, \
       `c.IsSafe ∧ c.IsLive`, `c.IsUnsafe`, `¬ c.IsSafe`, `c.IsNotLive`, and `¬ c.IsLive` \
       for a circuit `c`; `P.Correct`, `P.Incorrect`, `¬ P.Correct`, `P.Satisfies s`, \
-      `P.Violates s`, and `¬ P.Satisfies s` for a program `P`"
+      `P.Violates s`, and `¬ P.Satisfies s` for a program `P`; and `m.Always G` and \
+      `m.AlwaysUnder A G` for a Lean machine `m`"
   return (proof, timings ++ more)
 
 end MCHammer

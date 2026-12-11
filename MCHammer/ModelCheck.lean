@@ -1,4 +1,5 @@
 import MCHammer.ModelCheck.System
+import MCHammer.ModelCheck.Machine
 
 import Lean.Elab.Tactic.Basic
 import Lean.Meta.Reduce
@@ -8,16 +9,17 @@ import Lean.Meta.Reduce
 
 `load_aiger "file"` elaborates an `Aiger.Circuit` from an ASCII or binary AIGER file,
 `load_smv "file"` an `Smv.Program` from an SMV file, and `smv { … }` one from SMV text written in
-place. `mc_hammer` proves a goal about a concrete circuit (`ModelCheck/Circuit`) or SMV program
-(`ModelCheck/System`) from an answer of rIC3 that mc-hammer checks: a certificate, or a
-counterexample. rIC3's verdict only selects which proof to attempt. The kernel checks the resulting
-proof term against the goal before the theorem is accepted. An error for a goal that a
-counterexample refutes shows the counterexample: for a circuit as an AIGER witness, for a program
-as an SMV trace (`Smv.Program.showTrace`).
+place. `mc_hammer` proves a goal about a concrete circuit (`ModelCheck/Circuit`), SMV program
+(`ModelCheck/System`), or Lean machine (`ModelCheck/Machine`) from an answer of rIC3 that
+mc-hammer checks: a certificate, or a counterexample. rIC3's verdict only selects which proof to
+attempt. The kernel checks the resulting proof term against the goal before the theorem is
+accepted. An error for a goal that a counterexample refutes shows the counterexample: for a
+circuit as an AIGER witness, for a program as an SMV trace (`Smv.Program.showTrace`).
 
 `mc_hammer bounds b` model checks a program with unbounded `integer` names through
 `Smv.Program.bound`, after proving the bounds `b` cover its paths (`smv_bounded`, or a
-hypothesis proved after `smv_unfold`); `mc_hammer bounds` infers `b`.
+hypothesis proved after `smv_unfold`); `mc_hammer bounds` infers `b`. For a Lean machine,
+`mc_hammer bounds [("path", lo, hi), …]` gives the integers of its state their intervals.
 -/
 
 open Lean
@@ -372,20 +374,33 @@ and `P.Satisfies s`, `assumedGoal`), or `(P.compose Q).Correct` from `(P.guarant
 and `(P.context Q).Correct` (`proveComposeGoal?`), by running rIC3 and checking its answer.
 `mc_hammer bounds [("x", lo, hi), …]`, optionally `within [(…)]`, does so for a program with
 `integer` names (`proveBoundedGoal`), and `mc_hammer bounds` with bounds it infers.
+It also proves `m.Always G` and `m.AlwaysUnder A G` for a Lean machine `m = Machine.mk init next`
+over bit-representable types (`proveMachineGoal`); `mc_hammer [f, g, …]` unfolds the definitions
+`f`, `g`, … when it reflects the machine, beside the head constants of `next`, `G` and `A`.
 
     theorem demoModelSafeAndLive : demoModel.IsSafe ∧ demoModel.IsLive := by
       mc_hammer
 -/
 syntax (name := mcHammerTactic) "mc_hammer"
-  (&" bounds" (ppSpace colGt term:max (&" within " term:max)?)?)? : tactic
+  (&" bounds" (ppSpace colGt term:max (&" within " term:max)?)?)? (" [" ident,* "]")? : tactic
 
 elab_rules : tactic
-  | `(tactic| mc_hammer $[bounds%$kw $[$b $[within $r]?]?]?) => withMainContext do
+  | `(tactic| mc_hammer $[bounds%$kw $[$b $[within $r]?]?]? $[[$defs?,*]]?) => withMainContext do
       let started ← IO.monoNanosNow
       let goal ← getMainGoal
       let goalType := (← instantiateMVars (← goal.getType)).consumeMData
+      let machine? ← machineGoal? goalType
+      if defs?.isSome && machine?.isNone then
+        throwError "mc_hammer [defs] proves `m.Always G` and `m.AlwaysUnder A G` for a Lean \
+          machine `m`"
       -- The kernel checks the proof when the theorem is added.
-      let (proof, timings) ← if kw.isSome then proveBoundedGoal goalType b.join r.join.join else
+      let (proof, timings) ← if let some (σ, ι, m, A?, G) := machine? then
+          let defs ← ((defs?.map (·.getElems)).getD #[]).mapM fun d =>
+            realizeGlobalConstNoOverloadWithInfo d
+          let intervalsOf (b? : Option Term) := (·.getD []) <$> b?.mapM intervals
+          proveMachineGoal defs (← intervalsOf b.join) (← intervalsOf r.join.join) σ ι m A? G
+          else
+        if kw.isSome then proveBoundedGoal goalType b.join r.join.join else
         if let some proved ← proveComposeGoal? goalType then pure proved else
         match programGoal? goalType with
         | some programGoal => do

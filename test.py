@@ -9,7 +9,7 @@
                                        memory, phases, sizes, checker timings; the suites named beside it
     python3 test.py --compare base.csv variant.csv        the tables of two runs
 
-Each suite, `aiger` and `ltl`, has two levels. Easy runs the suite's demo and examples through
+Each suite, `aiger`, `ltl`, and `machine`, has two levels. Easy runs the suite's demo and examples through
 `mc_hammer`. Correctness tests what they do not reach (the readers and rejected inputs, the encoding, the CLI, failing
 closed, sharing). `profile` runs only when named.
 
@@ -32,7 +32,8 @@ from pathlib import Path
 
 # The suites: easy runs each suite's demo and examples.
 DEMOS = {suite: [demo, *sorted(str(p) for p in Path("examples", examples).glob("*.lean"))]
-         for suite, demo, examples in [("aiger", "AigerDemo.lean", "aiger"), ("ltl", "SmvDemo.lean", "smv")]}
+         for suite, demo, examples in [("aiger", "AigerDemo.lean", "aiger"), ("ltl", "SmvDemo.lean", "smv"),
+                                       ("machine", "MachineDemo.lean", "machine")]}
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 # An 8 GB scope without swap; `run`'s capped commands and `scoped` run in one.
 SCOPE_CMD = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G", "-p", "MemorySwapMax=0"]
@@ -128,6 +129,55 @@ def check_aiger(level, tmp, args):
         run("lake", "exe", "mc-hammer", f"examples/aiger/{path}.aag", ok=(code,))
     rejects(tmp, "unsafe", 'def c : Aiger.Circuit := by load_aiger "examples/aiger/arbiter_unsafe.aag"\n'
             "theorem safe : c.IsSafe := by mc_hammer", "rIC3 found a counterexample to safety property")
+
+
+def check_machine(level, tmp, args):
+    """MachineDemo.lean and examples/machine/. Correctness: no proof of a property that a run violates, whose error lists the run's cycles;
+    reflection errors for a definition not unfolded and a type without bits; an integer without a
+    bound, with a bound that a step leaves, in the input without an assumption or with one that does not bound it, a
+    bound of a name that is not a number, a box `within` that a step leaves; `x % 0 = x`, as Lean has it. A proof
+    over a structure of 128 `Nat` counters (appended `BitVec.ofNat`, instance search, the compiler's depth), and
+    of a named step copying one `Nat` field to another (`valid` unfolded in its instances)."""
+    if level != "correctness":
+        return run_suite("machine")
+    defs = ("def count : Machine (BitVec 3) Bool := ⟨0, fun s up => if up then s + 1 else s⟩\n"
+            "structure Wide where\n  n : List Bool\n"
+            "def wrap : Machine Int Bool := ⟨0, fun s up => if up then (if s < 5 then s + 1 else 0) else s⟩\n")
+    n = 128
+    each = lambda form, sep=", ": sep.join(form.format(k=k) for k in range(n))
+    lean(lean_file(tmp, "machine-counters", "structure Counters where\n" + each("  x{k} : Nat\n", "")
+                   + f"def counters : Machine Counters (BitVec {n}) :=\n"
+                   + "  ⟨{ " + each("x{k} := 0") + " }, fun s e => { "
+                   + each("x{k} := if e.getLsbD {k} then (if s.x{k} < 9 then s.x{k} + 1 else 0) else s.x{k}")
+                   + " }⟩\ntheorem counted : counters.Always fun s _ => " + each("s.x{k} ≤ 9", " ∧ ")
+                   + " := by\n  mc_hammer bounds [" + each('("x{k}", 0, 9)') + "]\n"
+                   "structure Pair where\n  x : Nat\n  y : Nat\n"
+                   "def step (s : Pair) (e : Bool) : Pair := { x := if e then 1 else 0, y := s.x }\n"
+                   "def shift : Machine Pair Bool := ⟨⟨0, 0⟩, step⟩\n"
+                   "theorem shifted : shift.Always fun s _ => s.y ≤ 1 := by\n"
+                   '  mc_hammer bounds [("x", 0, 1), ("y", 0, 1)]'))
+    rejects(tmp, "machine-violated", defs + "theorem small : count.Always fun s _ => s < 5 := by mc_hammer",
+            "rIC3 found a run that violates the property", "cycle 5: state 0x5#3")
+    rejects(tmp, "machine-unfold", defs + "def limit : BitVec 3 := 7\n"
+            "theorem small : count.Always fun s _ => s ≤ limit := by mc_hammer",
+            "it reads the definitions [MCHammer.limit]")
+    rejects(tmp, "machine-type", defs + "def wide : Machine Wide Unit := ⟨⟨[]⟩, fun s _ => s⟩\n"
+            "theorem ok : wide.Always fun s _ => s.n = s.n := by mc_hammer", "is not bit-representable")
+    small = "theorem small : wrap.Always fun s _ => s ≤ 5 := by mc_hammer"
+    rejects(tmp, "machine-unbounded", defs + small, "the `Int` state has no bound")
+    rejects(tmp, "machine-bound", defs + small + ' bounds [("", 0, 4)]',
+            "or the next state leaves the bounds of `mc_hammer bounds`", "cycle 4: state 4")
+    rejects(tmp, "machine-bound-name", defs + small + ' bounds [("", 0, 5), ("x", 0, 1)]',
+            "`x` is not an `Int` or `Nat` of the state")
+    rejects(tmp, "machine-within", defs + small + ' bounds [("", 0, 8)] within [("", 0, 4)]',
+            "or its box `within`", "cycle 4: state 4")
+    rejects(tmp, "machine-mod-zero", defs + "def rem : Machine Int (BitVec 3) := ⟨0, fun s x => x.toInt % s⟩\n"
+            'theorem ok : rem.Always fun s _ => 0 ≤ s := by mc_hammer bounds [("", -4, 4)]', "state -4")
+    sum_def = "def sum : Machine Bool Int := ⟨false, fun _ n => n > 0⟩\n"
+    rejects(tmp, "machine-int-input", defs + sum_def + "theorem ok : sum.Always fun _ _ => True := "
+            'by mc_hammer bounds [("input", 0, 3)]', "a number in the input needs an assumption")
+    rejects(tmp, "machine-input-bound", defs + sum_def + "theorem ok : sum.AlwaysUnder (fun _ n => n < 9) "
+            'fun _ _ => True := by mc_hammer bounds [("input", 0, 3)]', "neither `omega` nor `grind` proves")
 
 
 def check_ltl(level, tmp, args):
@@ -537,6 +587,7 @@ CHECKS = {
     "build": check_build,
     "aiger": check_aiger,
     "ltl": check_ltl,
+    "machine": check_machine,
     "profile": check_profile,
 }
 OPT_IN = {"profile"}  # only when named
@@ -560,7 +611,7 @@ def main() -> int:
     if args.compare:
         compare(args.compare)
         return 0
-    # Beside `profile`, `aiger` and `ltl` select the suites they run on, not checks.
+    # Beside `profile`, `aiger`, `ltl`, and `machine` select the suites they run on, not checks.
     suites = [c for c in args.checks if c in DEMOS and OPT_IN & set(args.checks)]
     args.suites = suites or list(DEMOS)
     checks = [c for c in args.checks if c not in suites]
