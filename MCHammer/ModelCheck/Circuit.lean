@@ -393,8 +393,9 @@ def proveCircuitGoal (target : Expr) : MetaM (Expr × Timings) := do
     else throwError "mc_hammer supports the goals `c.IsSafe`, `c.IsLive`, \
       `c.IsSafe ∧ c.IsLive`, `c.IsUnsafe`, `¬ c.IsSafe`, `c.IsNotLive`, and `¬ c.IsLive` \
       for a circuit `c`; `P.Correct`, `P.Incorrect`, `¬ P.Correct`, `P.Satisfies s`, \
-      `P.Violates s`, and `¬ P.Satisfies s` for a program `P`; and `m.Always G` and \
-      `m.AlwaysUnder A G` for a Lean machine `m`"
+      `P.Violates s`, and `¬ P.Satisfies s` for a program `P`; and `m.Always G`, \
+      `m.AlwaysUnder A G`, `m.Satisfies φ`, their negations, `m.Reaches P`, and `m.Violates φ` \
+      for a Lean machine `m`"
   return (proof, timings ++ more)
 
 end MCHammer

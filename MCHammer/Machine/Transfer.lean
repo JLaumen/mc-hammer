@@ -25,6 +25,11 @@ namespace MCHammer.Machine
 
 variable {σ ι : Type}
 
+/-- Every state of a total packing is valid. -/
+theorem always_valid {S : Packable σ} {m : Machine σ ι} (h : ∀ a, S.valid a = true) :
+    m.Always fun s _ => S.valid s = true :=
+  fun s _ _ n => h (s n)
+
 /-- The packed run of a run of a machine whose reflection is `N` is a run of `N`, when the states
 are valid in `S` and every input is in `I`. -/
 theorem run_pack (S : Packable σ) (I : Packable ι) {init : σ} {next : σ → ι → σ}

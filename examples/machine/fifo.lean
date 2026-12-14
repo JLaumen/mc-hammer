@@ -5,7 +5,9 @@ import MCHammer.ModelCheck
 
 A FIFO of `entries` words of `width` bits, kept in one word of `entries * width` bits that a push
 writes by masks shifted to the write pointer and the front reads shifted from the read pointer.
-When every pushed word is divisible by 3, so is the front of a non-empty FIFO. Change `entries` (at most 127) and `width` to scale it.
+When every pushed word is divisible by 3, so is the front of a non-empty FIFO, and once the pushes
+stop, infinitely many pops empty the FIFO for good. `overfull`, whose full check is off by one,
+takes a push beyond the capacity. Change `entries` (at most 127) and `width` to scale it.
 -/
 
 open MCHammer
@@ -46,6 +48,8 @@ def step (cap : BitVec 8) (s : State) (i : Input) : State :=
 
 def fifo : Machine State Input := ⟨⟨0, 0, 0, 0⟩, step entries⟩
 
+def overfull : Machine State Input := ⟨⟨0, 0, 0, 0⟩, step (entries + 1)⟩
+
 /-- The word a pop would return. -/
 def front (s : State) : BitVec width := (s.mem >>> offset s.rptr).truncate width
 
@@ -53,6 +57,18 @@ theorem front_div3 : fifo.AlwaysUnder (fun _ i => i.push = true → i.data % 3 =
     fun s _ => s.count ≠ 0 → front s % 3 = 0 := by
   mc_hammer [offset, succ, front]
 
+open Machine.Ltl in
+theorem drains : fifo.Satisfies (implies (eventually (always (atom fun _ i => i.push = false)))
+    (implies (always (eventually (atom fun _ i => i.pop = true)))
+      (eventually (always (atom fun s _ => s.count = 0))))) := by
+  mc_hammer [offset, succ]
+
+open Machine.Ltl in
+theorem overfull_count : overfull.Violates (always (atom fun s _ => s.count ≤ entries)) := by
+  mc_hammer [offset, succ]
+
 end MCHammer.Examples.Fifo
 
 #print axioms MCHammer.Examples.Fifo.front_div3
+#print axioms MCHammer.Examples.Fifo.drains
+#print axioms MCHammer.Examples.Fifo.overfull_count

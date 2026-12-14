@@ -6,6 +6,8 @@ public import MCHammer.Machine.Term
 public import MCHammer.Machine.Blast
 public import MCHammer.Machine.Circuit
 public import MCHammer.Machine.Transfer
+public import MCHammer.Machine.Refute
+public import MCHammer.Machine.Ltl
 
 /-!
 # Lean machines
@@ -17,4 +19,6 @@ public import MCHammer.Machine.Transfer
 * `Blast`: the gates of a reflected term, and their meaning.
 * `Circuit`: the circuit of a reflected machine, safe only if the machine obeys its property.
 * `Transfer`: from a reflected machine back to the Lean machine.
+* `Refute`: counterexamples checked against the Lean machine.
+* `Ltl`: LTL properties through the tableau circuit.
 -/

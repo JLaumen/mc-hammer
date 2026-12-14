@@ -8,20 +8,20 @@ import Lean
 # Reflecting a Lean machine into reflected terms
 
 `mc_hammer` on a goal about `m = Machine.mk init next` reflects it into a `Netlist`, whose circuit
-(`Netlist.toCircuit`) rIC3 then checks; the guarantee `G` and the assumption `A` read a cycle's
-state and input:
+(`Netlist.toCircuit`, `Netlist.toLiveCircuit`) rIC3 then checks; the guarantee `G`, the assumption
+`A`, and the atoms of an LTL property read a cycle's state and input:
 
 1. `packingOf` builds a `Packable` for the state and input types (`BitVec`, `Bool`, `Unit`, `Int`
    and `Nat` in intervals, products and structures of these) as an auxiliary definition; a
    structure retracts onto nested pairs, so its only proof is `rfl` by structure eta.
 2. `Normalizer.run` unfolds the user's definitions and the packing with `dsimp`, then runs
    `bv_normalize`'s simp set with the projection-through-`ite` simprocs of the structures involved,
-   on `pack (next (unpack s') (unpack i'))`, `decide (¬ G …)`, and `decide (A …)`.
+   on `pack (next (unpack s') (unpack i'))`, `decide (¬ G …)`, `decide (A …)`, and each atom.
 3. `reify` walks the normal form into a quoted `Term`, memoised on the `Expr`, each node other
    than a leaf in a `Term.share` of its own id. The reset is a constant: the kernel's evaluator
    computes it (`Kernel.whnf`) and re-checks it by `decide`.
 4. The netlist becomes a compiled auxiliary definition, and the reset lemma and the reflection
-   lemmas of the next state and the bad and constraint bits, whose proofs are
+   lemmas of the next state, the bad and constraint bits, and the atoms, whose proofs are
    `Eq.refl` composed with the simp proofs, are added with asynchronous elaboration off
    (`addDeclSync`), so that a failed reflection is a kernel error here and never an axiom.
 
@@ -590,7 +590,8 @@ where
 /-! ## The reflected machine -/
 
 /-- What the tactic learns about a goal's machine: the packings, whose widths are the machine's,
-the auxiliary netlist constant, and the four lemmas `alwaysUnder_of_obeys` consumes. -/
+the auxiliary netlist constant, the four lemmas `alwaysUnder_of_obeys` consumes, and one per atom
+of an LTL property. -/
 structure Reflected where
   σ : Expr
   ι : Expr
@@ -601,6 +602,7 @@ structure Reflected where
   thmNext : Expr
   thmBad : Expr
   thmConstr : Expr
+  thmAtoms : Array Expr
   /-- The packing of the state with the intervals of `within`, if given. -/
   packW? : Option Packing
   /-- `W : σ → Prop`, the box of `within`: `fun s => valid s = true` in `packW?`, or `True`. -/
@@ -608,7 +610,7 @@ structure Reflected where
 
 /-- `decide p`, its instance built along `¬`, `∧`, `∨`, `↔` and searched for only at the other
 propositions: instance search gives up on large conjunctions. -/
-private partial def mkDecideOf (p : Expr) : MetaM Expr :=
+partial def mkDecideOf (p : Expr) : MetaM Expr :=
   return mkApp2 (mkConst ``Decidable.decide) p (← inst p)
 where
   inst (p : Expr) : MetaM Expr := do
@@ -621,7 +623,7 @@ where
     | _ => synthInstance (mkApp (mkConst ``Decidable) p)
 
 /-- Add the auxiliary theorem `value : type`, kernel-checked now. -/
-private def mkThm (suffix : Name) (type value : Expr) : MetaM Expr := do
+def mkThm (suffix : Name) (type value : Expr) : MetaM Expr := do
   let name ← mkAuxDeclName suffix
   addDeclSync (.thmDecl { name, levelParams := [], type, value })
   return mkConst name
@@ -667,11 +669,12 @@ where
     | fuel + 1, some e => go e fuel
     | _, _ => throwError "mc_hammer: the machine {m} does not unfold to `Machine.mk init next`"
 
-/-- Reflect `Machine.mk init next : Machine σ ι` with the guarantee `G : σ → ι → Prop` and the
-assumption `A : σ → ι → Prop`, unfolding `defs`, with the numbers of the state and the input in the intervals `bounds`, and those of the
+/-- Reflect `Machine.mk init next : Machine σ ι` with the guarantee `G : σ → ι → Prop`, the
+assumption `A : σ → ι → Prop`, and the atoms `atoms : σ → ι → Prop` of an LTL property, unfolding
+`defs`, with the numbers of the state and the input in the intervals `bounds`, and those of the
 state that `within` names also in its intervals. -/
 def reflectMachine (defs : Array Name) (bounds within : List (String × Int × Int))
-    (σ ι init next G A : Expr) : MetaM Reflected := do
+    (σ ι init next G A : Expr) (atoms : Array Expr) : MetaM Reflected := do
   -- 1. packings
   let packS ← packingDef bounds "" σ
   let packI ← packingDef bounds "input" ι
@@ -716,11 +719,13 @@ def reflectMachine (defs : Array Name) (bounds within : List (String × Int × I
       return (dec, ← norm.run dec)
     let bitB ← normBit propB'
     let bitC ← normBit propC
+    let bitsA ← atoms.mapM fun p => normBit fun s i => (mkApp2 p s i).headBeta
     let (nfN, hN) ← norm.run (packS.packed (mkApp2 next us' ui'))
     -- 3. reify
     let leaves : Atoms := ⟨mkNatLit nS, mkNatLit nI, s'.fvarId!, i'.fvarId!⟩
-    let ((tN, tB, tC), _) ← (do pure (← reify leaves nfN, ← reify leaves bitB.2.1,
-      ← reify leaves bitC.2.1)).run {}
+    let ((tN, tB, tC, tA), _) ← (do pure (← reify leaves nfN, ← reify leaves bitB.2.1,
+      ← reify leaves bitC.2.1, ← bitsA.mapM fun (b : Expr × Expr × Option Expr) =>
+        reify leaves b.2.1)).run {}
     -- 4. the reset, a constant: the kernel's evaluator computes its value (no compiled code of
     --    the design is needed) and re-checks it by `decide` below
     let packedInit := packE σ packS.inst init
@@ -733,8 +738,10 @@ def reflectMachine (defs : Array Name) (bounds within : List (String × Int × I
       | .error error => throwError "mc_hammer: the reset `{init}` does not evaluate: \
           {error.toMessageData (← getOptions)}"
     let netlistTy := mkApp2 (mkConst ``Netlist) (mkNatLit nS) (mkNatLit nI)
+    let boolTerm := mkApp3 (mkConst ``Term) (mkNatLit nS) (mkNatLit nI) (mkConst ``Kind.bool)
     let netlistVal :=
-      mkAppN (mkConst ``Netlist.mk) #[mkNatLit nS, mkNatLit nI, toExpr initVal, tN, tB, tC]
+      mkAppN (mkConst ``Netlist.mk) #[mkNatLit nS, mkNatLit nI, toExpr initVal, tN, tB, tC,
+        ← mkListLit boolTerm tA.toList]
     -- Native checks need compiled code, avoiding compiler unfolding of the entire term.
     let netlistE ← addAuxDef `_mc_hammer_netlist netlistTy netlistVal (compile := true)
     -- 5. the lemmas
@@ -763,5 +770,11 @@ def reflectMachine (defs : Array Name) (bounds within : List (String × Int × I
           (reflThenSimp (mkConst ``Bool) eval dec nf h)))
     let thmBad ← bitThm `_mc_hammer_bad (field ``Netlist.bad) propB bitB
     let thmConstr ← bitThm `_mc_hammer_constr (field ``Netlist.constr) propC bitC
-    return { σ, ι, packS, packI, netlistE, thmInit, thmNext, thmBad, thmConstr, packW?, W }
+    -- Atom `j` is `N.atoms.getD j (.bconst false)`, so that the lemma does not repeat its term.
+    let thmAtoms ← (atoms.zip bitsA).zipIdx.mapM fun ((p, bit), j) =>
+      bitThm `_mc_hammer_atom (mkApp4 (mkConst ``List.getD [0]) boolTerm (field ``Netlist.atoms)
+        (mkNatLit j) (mkApp3 (mkConst ``Term.bconst) (mkNatLit nS) (mkNatLit nI)
+          (mkConst ``Bool.false))) (fun s i => (mkApp2 p s i).headBeta) bit
+    return { σ, ι, packS, packI, netlistE, thmInit, thmNext, thmBad, thmConstr, thmAtoms,
+             packW?, W }
 end MCHammer.Machine.Meta
