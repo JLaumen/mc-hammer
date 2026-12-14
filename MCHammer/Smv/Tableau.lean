@@ -24,8 +24,8 @@ until is false or its right side holds infinitely often. Release nodes need no a
 their truth (`Nnf.faithful_canonical`).
 
 The tableau's gates (`Nnf.tableau`, `Nnf.tableau_means`) and the check of a lasso's guesses
-(`Nnf.lassoB`, `Nnf.holds_of_lassoB`) take the atoms' literals and values as arguments, as programs
-(`Smv/Translate`, `Smv/Witness`) give them.
+(`Nnf.lassoB`, `Nnf.holds_of_lassoB`) take the atoms' literals and values as arguments, so that
+programs (`Smv/Translate`, `Smv/Witness`) and Lean machines share them.
 -/
 
 namespace MCHammer

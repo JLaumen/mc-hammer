@@ -20,7 +20,8 @@ definitional, as in `bv_decide`. `Term` is reflection syntax only: `Term.blast` 
 (`Machine/Blast`), and `Netlist.toCircuit` the circuit that rIC3 checks (`Machine/Circuit`).
 
 A `Netlist` is a reflected machine: a constant reset, the next-state word, the bad bit `¬ G` and the
-constraint bit `A` (constantly `true` for an unguarded goal). It denotes the `Machine` over bit-vectors that `Netlist.toMachine` gives,
+constraint bit `A` (constantly `true` for an unguarded goal), and the bits of the atoms of an LTL
+property (none for `G`). It denotes the `Machine` over bit-vectors that `Netlist.toMachine` gives,
 and `Netlist.Obeys` is its safety: the bad bit is false in every cycle up to which the constraint
 bit has been true.
 -/
@@ -197,13 +198,14 @@ noncomputable def Term.eval {ty : Kind} (s : BitVec nS) (i : BitVec nI) (t : Ter
     (fun _ _ x => x)
     ty t
 
-/-- A reflected machine: a constant reset, the next-state word, the bad bit `¬ G`, and the
-constraint bit `A`. -/
+/-- A reflected machine: a constant reset, the next-state word, the bad bit `¬ G`, the
+constraint bit `A`, and the bits of the atoms of an LTL property. -/
 structure Netlist (nS nI : Nat) where
   init : BitVec nS
   next : Term nS nI (.bv nS)
   bad : Term nS nI .bool
   constr : Term nS nI .bool
+  atoms : List (Term nS nI .bool)
 
 namespace Netlist
 

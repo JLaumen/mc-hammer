@@ -13,7 +13,7 @@ trace is a sequence of states. Proved here: inductive safety makes a system safe
 (`Inductive.safe`), and a ranked witness whose traces recur makes it live
 (`RankedWitness.isLive_of_eventuallyRecurrent`); a trace over finitely many states recurs
 (`eventuallyRecurrent_of_finite`). The positions of a lasso's infinite trace (`lassoIndex`) serve
-the counterexamples to liveness of circuits and programs.
+the counterexamples to liveness of circuits, programs, and machines.
 -/
 
 namespace MCHammer

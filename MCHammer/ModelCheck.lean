@@ -374,9 +374,11 @@ and `P.Satisfies s`, `assumedGoal`), or `(P.compose Q).Correct` from `(P.guarant
 and `(P.context Q).Correct` (`proveComposeGoal?`), by running rIC3 and checking its answer.
 `mc_hammer bounds [("x", lo, hi), …]`, optionally `within [(…)]`, does so for a program with
 `integer` names (`proveBoundedGoal`), and `mc_hammer bounds` with bounds it infers.
-It also proves `m.Always G` and `m.AlwaysUnder A G` for a Lean machine `m = Machine.mk init next`
-over bit-representable types (`proveMachineGoal`); `mc_hammer [f, g, …]` unfolds the definitions
-`f`, `g`, … when it reflects the machine, beside the head constants of `next`, `G` and `A`.
+It also proves `m.Always G`, `m.AlwaysUnder A G`, `m.Satisfies φ`, their negations,
+`m.Reaches P`, and `m.Violates φ` for a Lean machine `m = Machine.mk init next` over
+bit-representable types (`proveMachineGoal`);
+`mc_hammer [f, g, …]` unfolds the definitions `f`, `g`, … when it reflects the machine, beside the
+head constants of `next`, `G`, `A` and the atoms of `φ`.
 
     theorem demoModelSafeAndLive : demoModel.IsSafe ∧ demoModel.IsLive := by
       mc_hammer
@@ -387,19 +389,19 @@ syntax (name := mcHammerTactic) "mc_hammer"
 elab_rules : tactic
   | `(tactic| mc_hammer $[bounds%$kw $[$b $[within $r]?]?]? $[[$defs?,*]]?) => withMainContext do
       let started ← IO.monoNanosNow
-      let goal ← getMainGoal
+      let goal ← reachesGoal (← getMainGoal)
       let goalType := (← instantiateMVars (← goal.getType)).consumeMData
       let machine? ← machineGoal? goalType
       if defs?.isSome && machine?.isNone then
-        throwError "mc_hammer [defs] proves `m.Always G` and `m.AlwaysUnder A G` for a Lean \
-          machine `m`"
+        throwError "mc_hammer [defs] proves `m.Always G`, `m.AlwaysUnder A G`, `m.Satisfies φ`, \
+          their negations, `m.Reaches P`, and `m.Violates φ` for a Lean machine `m`"
       -- The kernel checks the proof when the theorem is added.
-      let (proof, timings) ← if let some (σ, ι, m, A?, G) := machine? then
+      let (proof, timings) ← if let some (negated, σ, ι, m, claim) := machine? then
           let defs ← ((defs?.map (·.getElems)).getD #[]).mapM fun d =>
             realizeGlobalConstNoOverloadWithInfo d
           let intervalsOf (b? : Option Term) := (·.getD []) <$> b?.mapM intervals
-          proveMachineGoal defs (← intervalsOf b.join) (← intervalsOf r.join.join) σ ι m A? G
-          else
+          proveMachineGoal defs (← intervalsOf b.join) (← intervalsOf r.join.join) negated σ ι m
+            claim else
         if kw.isSome then proveBoundedGoal goalType b.join r.join.join else
         if let some proved ← proveComposeGoal? goalType then pure proved else
         match programGoal? goalType with

@@ -129,8 +129,9 @@ def check_aiger(level, tmp, args):
 
 
 def check_machine(level, tmp, args):
-    """MachineDemo.lean and examples/machine/. Correctness: no proof of a property that a run violates, whose error lists the run's cycles;
-    reflection errors for a definition not unfolded and a type without bits; an integer without a
+    """MachineDemo.lean and examples/machine/. Correctness: no proof of a property that a run violates, whose error lists the run's cycles, nor of the negation
+    of one that holds, nor of an LTL property that a lasso violates or that is not a formula, nor `Violates` of one
+    that holds; reflection errors for a definition not unfolded and a type without bits; an integer without a
     bound, with a bound that a step leaves, in the input without an assumption or with one that does not bound it, a
     bound of a name that is not a number, a box `within` that a step leaves; `x % 0 = x`, as Lean has it. A proof
     over a structure of 128 `Nat` counters (appended `BitVec.ofNat`, instance search, the compiler's depth), and
@@ -155,6 +156,16 @@ def check_machine(level, tmp, args):
                    '  mc_hammer bounds [("x", 0, 1), ("y", 0, 1)]'))
     rejects(tmp, "machine-violated", defs + "theorem small : count.Always fun s _ => s < 5 := by mc_hammer",
             "rIC3 found a run that violates the property", "cycle 5: state 0x5#3")
+    rejects(tmp, "machine-holds", defs + "theorem big : ¬ count.Always fun s _ => s ≤ 7 := by mc_hammer",
+            "rIC3 reports that the property holds, so `¬ m.Always G` cannot be proved")
+    rejects(tmp, "machine-lasso", defs + "open Machine.Ltl in\n"
+            "theorem back : count.Satisfies (always (eventually (atom fun s _ => s = 0))) := "
+            "by mc_hammer", "The property fails on the run that, after the last cycle, repeats the cycles")
+    rejects(tmp, "machine-satisfied", defs + "open Machine.Ltl in\n"
+            "theorem stays : count.Violates (always (eventually (atom fun s _ => s ≤ 7))) := by mc_hammer",
+            "rIC3 reports that the property holds, so `¬ m.Satisfies φ` cannot be proved")
+    rejects(tmp, "machine-formula", defs + "theorem any (φ : Machine.Ltl (BitVec 3) Bool) : "
+            "count.Satisfies φ := by mc_hammer", "does not unfold to a `Machine.Ltl` formula")
     rejects(tmp, "machine-unfold", defs + "def limit : BitVec 3 := 7\n"
             "theorem small : count.Always fun s _ => s ≤ limit := by mc_hammer",
             "it reads the definitions [MCHammer.limit]")
