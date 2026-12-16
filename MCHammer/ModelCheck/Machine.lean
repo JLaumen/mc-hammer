@@ -27,7 +27,8 @@ field, inside the interval that `mc_hammer bounds [("path", lo, hi), …]` gives
 circuit's bad bit also fires on a step that leaves an interval, so rIC3 proves the bounds of the
 state with the guarantee; an LTL goal over numbers has the safety circuit checked for this alone.
 The assumption of `m.AlwaysUnder A G` must keep the input in its intervals (`omega` or `grind`).
-Without numbers, every value is valid.
+Without numbers, every value is valid. A goal about a composition can follow from a hypothesis
+about its machine and a claim about its component (`proveComposed?`).
 
 A counterexample is reported as an error that lists the trace's states and inputs, decoded into
 the machine's types when they have a `Repr` instance. For a negated goal it is the proof:
@@ -204,6 +205,14 @@ private def refuteMachine (r : Machine.Meta.Reflected) (circuit : Aiger.Circuit)
     catch _ => throwError "mc-hammer rejected rIC3's counterexample to `{claim}`"
   return (← proof accepted, timings.push ("counterexample check", ← elapsedSince started))
 
+/-- The constants `k` of the machines whose transition `k.next` the term `e` reads, as the
+transition of a composition reads its parts'. -/
+private def machineConsts (e : Expr) : MetaM (Array Name) := do
+  let found ← IO.mkRef #[]
+  e.forEachWhere (·.isAppOfArity ``Machine.next 3) fun x => do
+    if let some k := x.appArg!.getAppFn.constName? then found.modify (·.push k)
+  found.get
+
 /-- A proof of `∀ s a, S.valid s = true → W s → A s a → I.valid a = true` for the packings `S` of
 the state and `I` of the input and the box `W` of `within`: in valid states in the box, the
 assumption keeps the input's numbers in their bounds, by `omega` or `grind`, with `defs`
@@ -245,7 +254,8 @@ private def proveMachineClaim (defs : Array Name) (bounds within : List (String 
     | .satisfies φ => do
       let (ltl, atoms) ← (ltlAtoms φ).run #[]
       pure (top, top, false, some (φ, ltl), atoms)
-  let heads := (#[next, G, A] ++ atoms).filterMap (·.getAppFn.constName?)
+  let heads := (#[next, G, A] ++ atoms).filterMap (·.getAppFn.constName?) ++
+    (← machineConsts next)
   let defs := defs ++ heads.filter (!defs.contains ·)
   let r ← Machine.Meta.reflectMachine defs bounds within σ ι init next G A atoms
   let nS := mkNatLit r.packS.width
@@ -343,22 +353,116 @@ private def proveMachineClaim (defs : Array Name) (bounds within : List (String 
       mach G proof
     return (proof, timings ++ more)
 
-/-- A proof of the claim `claim` of a goal about a machine `m : Machine σ ι`, or of its negation
-(`negated`), unfolding `defs`, with the numbers in `bounds` and `within`;
-`m.Satisfies (always (atom p))` as `m.Always p` (`Machine.satisfies_always_iff`), whose safety
-circuit has no tableau. -/
-def proveMachineGoal (defs : Array Name) (bounds within : List (String × Int × Int))
+/-- The facts about `m` in the local context, with their proofs: the `H` of `m.Always H` and the
+`ψ` of `m.Satisfies ψ`, closed. -/
+private def machineFacts (m : Expr) : MetaM (Array (Expr × Expr) × Array (Expr × Expr)) := do
+  let mut always := #[]
+  let mut satisfies := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    match_expr ← instantiateMVars d.type with
+    | Machine.Always _ _ m' H =>
+      if !H.hasFVar && (← withReducible (isDefEq m' m)) then always := always.push (H, d.toExpr)
+    | Machine.Satisfies _ _ m' ψ =>
+      if !ψ.hasFVar && (← withReducible (isDefEq m' m)) then
+        satisfies := satisfies.push (ψ, d.toExpr)
+    | _ => pure ()
+  return (always, satisfies)
+
+/-- `proveMachineClaim` with the facts about `m` (`machineFacts`) for a claim that is not negated:
+each `H` of `m.Always H` joins the assumption of `G` (`Machine.alwaysUnder_of_and`), or is the
+antecedent `G H` of `φ`, as each `ψ` of `m.Satisfies ψ` is (`Machine.satisfies_of_implies`). -/
+private def proveWithFacts (defs : Array Name) (bounds within : List (String × Int × Int))
     (negated : Bool) (σ ι m : Expr) (claim : MachineClaim) : MetaM (Expr × Timings) := do
+  let (always, satisfies) ← if negated then pure (#[], #[]) else machineFacts m
+  let lam (body : Expr → Expr → Expr) : Expr :=
+    .lam `s σ (.lam `i ι (body (.bvar 1) (.bvar 0)) .default) .default
+  match claim with
+  | .always A? G =>
+    if always.isEmpty then return ← proveMachineClaim defs bounds within negated σ ι m claim
+    -- `As[k + 1]` is `As[k]` and the `k`th fact.
+    let As := always.foldl (init := #[A?.getD (lam fun _ _ => mkConst ``True)]) fun As (H, _) =>
+      As.push (lam fun s i => mkApp2 (mkConst ``And) (mkApp2 As.back! s i) (mkApp2 H s i))
+    let (proof, timings) ←
+      proveMachineClaim defs bounds within false σ ι m (.always (some As.back!) G)
+    let proof := (always.zipIdx).foldr (init := proof) fun ((H, h), k) proof =>
+      mkAppN (mkConst ``Machine.alwaysUnder_of_and) #[σ, ι, m, As[k]!, H, G, proof, h]
+    return (if A?.isSome then proof else
+      mkApp5 (mkConst ``Machine.always_of_alwaysUnder) σ ι m G proof, timings)
+  | .satisfies φ =>
+    let facts := always.map (fun (H, h) =>
+        let ψ := mkApp3 (mkConst ``Machine.Ltl.always) σ ι
+          (mkApp3 (mkConst ``Machine.Ltl.atom) σ ι H)
+        (ψ, mkApp4 (mkConst ``Iff.mpr) (mkApp4 (mkConst ``Machine.Satisfies) σ ι m ψ)
+          (mkApp4 (mkConst ``Machine.Always) σ ι m H)
+          (mkApp4 (mkConst ``Machine.satisfies_always_iff) σ ι m H) h)) ++ satisfies
+    let φ' := facts.foldr (fun (ψ, _) φ => mkApp4 (mkConst ``Machine.Ltl.implies) σ ι ψ φ) φ
+    let (proof, timings) ← proveMachineClaim defs bounds within negated σ ι m (.satisfies φ')
+    -- `rest` is `φ'` without the antecedents of the facts used so far.
+    let (proof, _) := facts.foldl (init := (proof, φ')) fun (proof, rest) (ψ, h) =>
+      let rest' := rest.appArg!
+      (mkAppN (mkConst ``Machine.satisfies_of_implies) #[σ, ι, m, ψ, rest', proof, h], rest')
+    return (proof, timings)
+
+/-- A proof of `goal`, a claim about a composition, by `lemma` (`Machine/Compose.lean`) from the
+hypothesis `h` about its machine, and from the claim about the component that the lemma asks for,
+if it asks for one, proved by `prove`; `none` if `h` or `goal` does not fit the lemma. -/
+private def composeBy? (prove : Expr → Expr → Expr → MachineClaim → MetaM (Expr × Timings))
+    (lemma : Name) (h : LocalDecl) (goal : Expr) : MetaM (Option (Expr × Timings)) := do
+  let (args, binders, concl) ← forallMetaTelescope (← inferType (mkConst lemma))
+  let explicit := (args.zip binders).filterMap fun (x, b) => if b.isExplicit then x else none
+  unless ← isDefEq (← inferType explicit[0]!) h.type <&&> isDefEq concl goal do return none
+  explicit[0]!.mvarId!.assign h.toExpr
+  let mut timings := #[]
+  if let some side := explicit[1]? then
+    let some (_, σ, ι, c, claim) ← machineGoal? (← instantiateMVars (← inferType side))
+      | return none
+    IO.println s!"mc_hammer machine: the context is {h.userName}, checking the component"
+    let (proof, t) ← prove σ ι c claim
+    side.mvarId!.assign proof
+    timings := t
+  return some (← instantiateMVars (mkAppN (mkConst lemma) args), timings)
+
+/-- A proof of the claim `claim` about `m.compose c om oc` that reads `m`'s part, from a hypothesis
+about `m` and, if it assumes something of `m`'s input, `c.feed om`, the component fed `m`'s state,
+meeting that assumption, proved by `prove` (`Machine.alwaysUnder_compose`,
+`Machine.satisfies_compose`, and their forms for a hypothesis without an assumption). -/
+private def proveComposed? (prove : Expr → Expr → Expr → MachineClaim → MetaM (Expr × Timings))
+    (σ ι mc : Expr) (claim : MachineClaim) : MetaM (Option (Expr × Timings)) := do
+  unless (← whnfR mc).isAppOf ``Machine.compose do return none
+  let top := Expr.lam `s σ (.lam `i ι (mkConst ``True) .default) .default
+  let goal := match claim with
+    | .always A? G => mkApp5 (mkConst ``Machine.AlwaysUnder) σ ι mc (A?.getD top) G
+    | .satisfies φ => mkApp4 (mkConst ``Machine.Satisfies) σ ι mc φ
+  for h in ← getLCtx do
+    if h.isImplementationDetail then continue
+    for lemma in [``Machine.alwaysUnder_compose, ``Machine.alwaysUnder_compose_of_always,
+        ``Machine.satisfies_compose, ``Machine.satisfies_compose_of] do
+      let some (proof, timings) ← composeBy? prove lemma h goal | continue
+      let .always none G := claim | return some (proof, timings)
+      return some (mkApp5 (mkConst ``Machine.always_of_alwaysUnder) σ ι mc G proof, timings)
+  return none
+
+/-- A proof of the claim `claim` of a goal about a machine `m : Machine σ ι`, or of its negation
+(`negated`), unfolding `defs`, with the numbers in `bounds` and `within` and the facts about `m`
+in the local context (`proveWithFacts`); a composition from its context proved apart
+(`proveComposed?`); `m.Satisfies (always (atom p))` as `m.Always p`
+(`Machine.satisfies_always_iff`), whose safety circuit has no tableau. -/
+partial def proveMachineGoal (defs : Array Name) (bounds within : List (String × Int × Int))
+    (negated : Bool) (σ ι m : Expr) (claim : MachineClaim) : MetaM (Expr × Timings) := do
+  if !negated then
+    if let some proved ← proveComposed? (proveMachineGoal defs bounds within false) σ ι m claim then
+      return proved
   if let .satisfies φ := claim then
     let φ ← whnf φ
     if φ.isAppOfArity ``Machine.Ltl.always 3 then
       let a ← whnf φ.appArg!
       if a.isAppOfArity ``Machine.Ltl.atom 3 then
         let (proof, timings) ←
-          proveMachineClaim defs bounds within negated σ ι m (.always none a.appArg!)
+          proveWithFacts defs bounds within negated σ ι m (.always none a.appArg!)
         let iff := mkApp4 (mkConst ``Machine.satisfies_always_iff) σ ι m a.appArg!
         return (← if negated then mkAppM ``mt #[← mkAppM ``Iff.mp #[iff], proof]
           else mkAppM ``Iff.mpr #[iff, proof], timings)
-  proveMachineClaim defs bounds within negated σ ι m claim
+  proveWithFacts defs bounds within negated σ ι m claim
 
 end MCHammer

@@ -8,6 +8,7 @@ public import MCHammer.Machine.Circuit
 public import MCHammer.Machine.Transfer
 public import MCHammer.Machine.Refute
 public import MCHammer.Machine.Ltl
+public import MCHammer.Machine.Compose
 
 /-!
 # Lean machines
@@ -21,4 +22,5 @@ public import MCHammer.Machine.Ltl
 * `Transfer`: from a reflected machine back to the Lean machine.
 * `Refute`: counterexamples checked against the Lean machine.
 * `Ltl`: LTL properties through the tableau circuit.
+* `Compose`: a machine with a component, proved in parts.
 -/

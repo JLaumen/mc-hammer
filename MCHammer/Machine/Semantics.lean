@@ -63,6 +63,11 @@ theorem alwaysUnder_mono {m : Machine σ ι} {A G G' : σ → ι → Prop} (h : 
     (hG : ∀ s i, G s i → G' s i) : m.AlwaysUnder A G' :=
   fun s i run n hA => hG _ _ (h s i run n hA)
 
+/-- A fact `m.Always H` can join the assumption. -/
+theorem alwaysUnder_of_and {m : Machine σ ι} {A H G : σ → ι → Prop}
+    (h : m.AlwaysUnder (fun s i => A s i ∧ H s i) G) (hH : m.Always H) : m.AlwaysUnder A G :=
+  fun s i run n hA => h s i run n fun k hk => ⟨hA k hk, hH s i run k⟩
+
 /-- An LTL formula over the cycles of a machine, with the operators of `Smv.Ltl`; an atom reads a
 cycle's state and input. -/
 inductive Ltl (σ ι : Type) where
@@ -110,6 +115,11 @@ def Violates (m : Machine σ ι) (φ : Ltl σ ι) : Prop :=
 theorem satisfies_always_iff {m : Machine σ ι} {p : σ → ι → Prop} :
     m.Satisfies (.always (.atom p)) ↔ m.Always p :=
   ⟨fun h s i run n => h s i run n n.zero_le, fun h s i run n _ => h s i run n⟩
+
+/-- A fact `m.Satisfies ψ` can be the antecedent of `φ`. -/
+theorem satisfies_of_implies {m : Machine σ ι} {ψ φ : Ltl σ ι} (h : m.Satisfies (.implies ψ φ))
+    (hψ : m.Satisfies ψ) : m.Satisfies φ :=
+  fun s i run => h s i run (hψ s i run)
 
 end Machine
 
