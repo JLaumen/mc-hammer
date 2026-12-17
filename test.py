@@ -117,10 +117,18 @@ def rejects(tmp: Path, name: str, body: str, *messages: str) -> None:
 
 
 def check_build(level, tmp, args):
-    """Library, executables, and rIC3 build without warnings."""
+    """Library, executables, and rIC3 build without warnings; `mc-hammer --version` prints lakefile.lean's version,
+    and README.md names lean-toolchain's Lean."""
     out = run("lake", "build", "MCHammer", "MCHammer.ModelCheck", "mc-hammer", "tests", "ric3")
     if "warning:" in out:
         raise Failed("build warnings:\n" + out[-2000:])
+    version = re.search(r'version := v!"([^"]+)"', Path("lakefile.lean").read_text())[1]
+    printed = run("lake", "exe", "mc-hammer", "--version").strip().splitlines()[-1]
+    if printed != f"mc-hammer {version}":
+        raise Failed(f"`mc-hammer --version` prints `{printed}`, lakefile.lean has version {version}")
+    lean_version = Path("lean-toolchain").read_text().strip().split(":v")[-1]
+    if f"Lean {lean_version} (`lean-toolchain`)" not in Path("README.md").read_text():
+        raise Failed(f"README.md does not name Lean {lean_version} of lean-toolchain")
 
 
 def check_aiger(level, tmp, args):

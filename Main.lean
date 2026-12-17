@@ -266,7 +266,7 @@ private def run (o : Options) : ExceptT UInt8 IO Unit := do
 
 def main (args : List String) : IO UInt32 := do
   match args with
-  | ["--version"] => IO.println "mc-hammer 0.1.0"; return 0
+  | ["--version"] => IO.println "mc-hammer 1.0.0"; return 0
   | ["--help"] | ["-h"] => IO.println usage; return 0
   | _ =>
       match parseOptions args with
