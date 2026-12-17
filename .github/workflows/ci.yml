@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Ruff
+        run: |
+          pipx run --spec ruff==0.17.8 ruff format --check
+          pipx run --spec ruff==0.17.8 ruff check
+      # Cargo rebuilds sources newer than its cached outputs, and a checkout makes every file new.
+      - name: Date rIC3's sources back
+        run: |
+          echo "ric3=$(git -C rIC3 rev-parse HEAD)" >> "$GITHUB_ENV"
+          find rIC3 -path rIC3/target -prune -o -type f -exec touch -d 2000-01-01 {} +
+      - uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            rIC3/target
+          key: ric3-${{ runner.os }}-${{ env.ric3 }}
+      - name: Restore the Lake build
+        uses: actions/cache/restore@v6
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
+          restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
+      - name: Install elan
+        run: |
+          [ -x ~/.elan/bin/elan ] || curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: lake build
+      # Saved before the tests, so that a failing test does not lose the build.
+      - name: Save the Lake build
+        uses: actions/cache/save@v6
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
+      - name: Correctness
+        run: python3 test.py --level correctness
+      - name: Easy
+        run: python3 test.py

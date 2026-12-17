@@ -1,5 +1,7 @@
 # mc-hammer
 
+[![CI](https://github.com/JLaumen/mc-hammer/actions/workflows/ci.yml/badge.svg)](https://github.com/JLaumen/mc-hammer/actions/workflows/ci.yml)
+
 mc-hammer proves safety and liveness of AIGER circuits and SMV programs in Lean 4. It runs the rIC3 model checker and re-checks its answer in Lean: a SAFE certificate becomes nine SAT obligations whose LRAT proofs Lean's LRAT checker verifies, and a counterexample is replayed and checked against the circuit or program. The result is a kernel-checked theorem.
 
 ## Requirements
@@ -139,7 +141,7 @@ rIC3, CaDiCaL, the parsers, the packing encoders, and the readers of quoted term
 
 ## Development
 
-`python3 test.py` runs the checks (`--list` shows them). Each suite, `aiger`, `ltl`, and `machine` (naming one selects it), has two levels. Easy, the default, runs the suite's demo and examples through `mc_hammer`. Correctness (`--level correctness`) tests what easy does not reach: the Lean unit tests (`lake exe tests aiger|ltl`: the readers and the inputs they reject, the packed forms of circuits and programs, `Aig` builders and `Smv/Bits` expressions, the CNF encoding against CaDiCaL, checker input and small certificates), the `mc-hammer` CLI (accepts rIC3 certificates, rejects a mismatched witness, model checks circuits and programs), `mc_hammer` failing closed (an unsafe circuit, a violated LTL specification, compositions that break their rules, machine goals that do not hold or do not reflect), and the depth-40 DEFINE chain (sharing). The demos, examples, and the chain run in an 8 GB, 900 s systemd scope where `systemd-run` exists.
+`python3 test.py` runs the checks (`--list` shows them). Each suite, `aiger`, `ltl`, and `machine` (naming one selects it), has two levels. Easy, the default, runs the suite's demo and examples through `mc_hammer`. Correctness (`--level correctness`) tests what easy does not reach: the Lean unit tests (`lake exe tests aiger|ltl`: the readers and the inputs they reject, the packed forms of circuits and programs, `Aig` builders and `Smv/Bits` expressions, the CNF encoding against CaDiCaL, checker input and small certificates), the `mc-hammer` CLI (accepts rIC3 certificates, rejects a mismatched witness, model checks circuits and programs), `mc_hammer` failing closed (an unsafe circuit, a violated LTL specification, compositions that break their rules, machine goals that do not hold or do not reflect), and the depth-40 DEFINE chain (sharing). The demos, examples, and the chain run in an 8 GB, 900 s systemd scope where `systemd-run` exists. CI (`.github/workflows/ci.yml`) runs both levels on every push and pull request, after Ruff (`ruff format --check` and `ruff check`, configured in `ruff.toml`) on `test.py`.
 
 `load_aiger`, `load_smv`, and `mc_hammer` print the time of each phase and the sizes of the target, of rIC3's answer, and of the proof term. `python3 test.py profile` measures the demos and examples with them (`--repeat N` for medians, `--csv` for a table) and times the checker alone on rIC3's certificates of the example circuits; `--compare` compares two such tables. `lake exe tests sizes FILE…` prints the generated sizes of programs and circuits.
 
