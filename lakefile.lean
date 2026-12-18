@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package «mc-hammer» where
-  version := v!"1.0.0"
+  version := v!"1.1.0"
 
 lean_lib MCHammer where
   -- `MCHammer.ModelCheck` holds the tactics; as a root it is compiled into the
