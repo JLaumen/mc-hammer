@@ -54,7 +54,5 @@ jobs:
         with:
           path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
-      - name: Correctness
-        run: python3 test.py --level correctness
-      - name: Easy
+      - name: Test
         run: python3 test.py

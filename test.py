@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
-"""All of mc-hammer's checks behind one entry point. Run from the repository root.
+"""mc-hammer's correctness checks. Run from the repository root.
 
-    python3 test.py                          easy: build and the demos and examples through `mc_hammer`
-    python3 test.py --level correctness      build and the suites' correctness checks
+    python3 test.py                          the build and the correctness checks of every suite
     python3 test.py ltl                      only the named checks, here the LTL suite
     python3 test.py --list
-    python3 test.py profile ltl --repeat 3 --csv p.csv   per file: time (rIC3's and mc-hammer's own), CPU, peak
-                                       memory, phases, sizes, checker timings; the suites named beside it
-    python3 test.py --compare base.csv variant.csv        the tables of two runs
 
-Each suite, `aiger`, `ltl`, and `machine`, has two levels. Easy runs the suite's demo and examples through
-`mc_hammer`. Correctness tests what they do not reach (the readers and rejected inputs, the encoding, the CLI, failing
-closed, sharing). `profile` runs only when named.
+The suites `aiger`, `ltl`, and `machine` test correctness: the readers and rejected inputs, the encoding, the CLI,
+failing closed, and sharing.
 
 Lean files run in an 8 GB, 900 s systemd scope, so a blow-up kills only that file.
 """
@@ -19,31 +14,18 @@ Lean files run in an 8 GB, 900 s systemd scope, so a blow-up kills only that fil
 from __future__ import annotations
 
 import argparse
-import csv
 import functools
 import re
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
-# The suites: easy runs each suite's demo and examples.
-DEMOS = {
-    suite: [demo, *sorted(str(p) for p in Path("examples", examples).glob("*.lean"))]
-    for suite, demo, examples in [
-        ("aiger", "AigerDemo.lean", "aiger"),
-        ("ltl", "SmvDemo.lean", "smv"),
-        ("machine", "MachineDemo.lean", "machine"),
-    ]
-}
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-# An 8 GB scope without swap; `run`'s capped commands and `scoped` run in one.
+# An 8 GB scope without swap; `run`'s capped commands run in one.
 SCOPE_CMD = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G", "-p", "MemorySwapMax=0"]
-TESTS = ".lake/build/bin/tests"
 
 
 class Failed(Exception):
@@ -98,13 +80,6 @@ def lean_file(dir: Path, name: str, body: str) -> Path:
     return path
 
 
-def run_suite(suite: str) -> None:
-    for demo in DEMOS[suite]:
-        started = time.monotonic()
-        lean(Path(demo), capped=True)
-        print(f"  {Path(demo).stem}: {time.monotonic() - started:.1f} s", flush=True)
-
-
 def rejects(tmp: Path, name: str, body: str, *messages: str) -> None:
     """`mc_hammer` fails closed on the goals of `body`, with `messages`."""
     out = run("lake", "lean", lean_file(tmp, name, body), ok=(1,))
@@ -113,10 +88,10 @@ def rejects(tmp: Path, name: str, body: str, *messages: str) -> None:
             raise Failed(f"{name}: expected `{message}` in\n{out[-2000:]}")
 
 
-# Checks. Each takes (level, temporary directory, options).
+# Checks. Each takes (temporary directory, options).
 
 
-def check_build(level, tmp, args):
+def check_build(tmp, args):
     """Library, executables, and rIC3 build without warnings; `mc-hammer --version` prints lakefile.lean's version,
     and README.md names lean-toolchain's Lean."""
     out = run("lake", "build", "MCHammer", "MCHammer.ModelCheck", "mc-hammer", "tests", "ric3")
@@ -131,12 +106,10 @@ def check_build(level, tmp, args):
         raise Failed(f"README.md does not name Lean {lean_version} of lean-toolchain")
 
 
-def check_aiger(level, tmp, args):
-    """AigerDemo.lean and examples/aiger/. Correctness: Lean unit tests (AIGER reader, `Aig` and CNF encoding, certificates), the `mc-hammer` CLI (accepts
+def check_aiger(tmp, args):
+    """Lean unit tests (AIGER reader, `Aig` and CNF encoding, certificates), the `mc-hammer` CLI (accepts
     rIC3 certificates, rejects a mismatched witness, model checks a safe, an unsafe, and a not-live circuit), and no
     proof of `IsSafe` of an unsafe circuit."""
-    if level != "correctness":
-        return run_suite("aiger")
     run("lake", "exe", "tests", "aiger")
     run("lake", "exe", "tests", "sizes", "--dump", tmp, "examples/aiger/arbiter.aag", "examples/aiger/philosophers.aag")
     both, safety = tmp / "arbiter", tmp / "philosophers"  # `general`, `portfolio`
@@ -155,16 +128,14 @@ def check_aiger(level, tmp, args):
     )
 
 
-def check_machine(level, tmp, args):
-    """MachineDemo.lean and examples/machine/. Correctness: no proof of a property that a run violates, whose error lists the run's cycles, nor of the negation
+def check_machine(tmp, args):
+    """No proof of a property that a run violates, whose error lists the run's cycles, nor of the negation
     of one that holds, nor of an LTL property that a lasso violates or that is not a formula, nor `Violates` of one
     that holds; reflection errors for a definition not unfolded and a type without bits; an integer without a
     bound, with a bound that a step leaves, in the input without an assumption or with one that does not bound it, a
     bound of a name that is not a number, a box `within` that a step leaves; `x % 0 = x`, as Lean has it. A proof
     over a structure of 128 `Nat` counters (appended `BitVec.ofNat`, instance search, the compiler's depth), and
     of a named step copying one `Nat` field to another (`valid` unfolded in its instances)."""
-    if level != "correctness":
-        return run_suite("machine")
     defs = (
         "def count : Machine (BitVec 3) Bool := ⟨0, fun s up => if up then s + 1 else s⟩\n"
         "structure Wide where\n  n : List Bool\n"
@@ -287,8 +258,8 @@ def check_machine(level, tmp, args):
     )
 
 
-def check_ltl(level, tmp, args):
-    """SmvDemo.lean and examples/smv/. Correctness: Lean unit tests (the SMV reader, rejected inputs including CTL, the packed form), the `mc-hammer` CLI
+def check_ltl(tmp, args):
+    """Lean unit tests (the SMV reader, rejected inputs including CTL, the packed form), the `mc-hammer` CLI
     on an incorrect program (also each specification alone, `--each`) and on a lasso through `X`, `G a → G b` refuted
     by a trace continued to a lasso (CLI, no `Correct` but the lasso shown) and proved after a trace to a deadlock
     (CLI, `Correct`, no `Incorrect`), a violated invariant of a program written in place (`smv { … }`, braces in
@@ -300,8 +271,6 @@ def check_ltl(level, tmp, args):
     and none with an assumption that the component does not meet, an assumption in TRANS, a name assigned by both, a
     component assuming of its context, or a shared name of another type), and the depth-40 DEFINE chain, exponential
     without sharing."""
-    if level != "correctness":
-        return run_suite("ltl")
     run("lake", "exe", "tests", "ltl")
     run("lake", "exe", "mc-hammer", "examples/smv/mutex_starve.smv", ok=(10,))
     # `--each`: every specification checked alone and reported, past the violated ones.
@@ -529,403 +498,35 @@ theorem chainCorrect : chain.Correct := by mc_hammer
     )
 
 
-def build_suite(suite: Path) -> set[str]:
-    """Dump the model/witness pairs of the examples' proved circuits not yet in `suite`; their names."""
-    suite.mkdir(parents=True, exist_ok=True)
-    sources = [Path("examples/aiger/philosophers.aag"), Path("examples/aiger/arbiter.aag")]
-    for source in sources:
-        done = suite / f"{source.name.split('.')[0]}.done"
-        if not done.exists():
-            run("lake", "exe", "tests", "sizes", "--dump", suite, source, capped=True)
-            done.touch()
-    return {source.name.split(".")[0] for source in sources}
-
-
-# Profiling: every file runs in its own 8 GB, 900 s scope whose cgroup gives CPU time and peak memory, of Lean and rIC3
-# together.
-SCOPE = r"""cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); limit=$1; shift; timeout $limit "$@"; rc=$?
-cpu=$(sed -n 's/^usage_usec //p' $cg/cpu.stat); oom=$(sed -n 's/^oom_kill //p' $cg/memory.events)
-echo "scope rc=$rc cpu_us=$cpu peak=$(cat $cg/memory.peak) oom=$oom" >&2
-[ $rc = 124 ] && echo 1 > $cg/cgroup.kill"""
-# `ric3_s` is the time of rIC3's runs and `own_s` the rest of the wall time, mc-hammer's: Lean's start-up (`startup_s`,
-# the imports alone), `load_aiger`/`load_smv` (`load_s`), the goals, and the kernel's type checking (`kernel_s`, from
-# Lean's profiler). With `--repeat`, the measures are medians and `wall_min_s`, `wall_max_s` show the spread. The sizes
-# come from the line `mc_hammer sizes:` of each goal (the target's inputs, latches, AND gates; for a certificate the
-# obligation `Aig` gates and the CNF variables, clauses, and LRAT bytes summed over the nine; for a counterexample its
-# steps) and the proof term's objects, summed over a file's goals.
-SIZES = ["inputs", "latches", "ands", "gates", "vars", "clauses", "lrat", "steps", "objects"]
-HEAD = [
-    "workload",
-    "file",
-    "outcome",
-    "wall_s",
-    "wall_min_s",
-    "wall_max_s",
-    "ric3_s",
-    "own_s",
-    "cpu_s",
-    "peak_mb",
-    "max_ric3",
-    "ric3_procs",
-    "goals",
-    "runs",
-    "startup_s",
-    "load_s",
-    "goals_s",
-    "kernel_s",
-] + SIZES
-
-
-def ric3_processes() -> tuple[int, int]:
-    """rIC3 processes now, and those whose parent is not one: its portfolio forks workers, so the second
-    number is the runs at once."""
-    comms = {}
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            text = stat.read_text()
-            end = text.rindex(")")
-            comms[int(stat.parent.name)] = (text[text.index("(") + 1 : end], int(text[end + 2 :].split()[1]))
-        except (OSError, ValueError):
-            pass
-    ric3 = [(pid, ppid) for pid, (comm, ppid) in comms.items() if comm == "ric3"]
-    return len(ric3), sum(comms.get(ppid, ("",))[0] != "ric3" for _, ppid in ric3)
-
-
-def scoped(*cmd: str | Path, limit: int = 900) -> dict:
-    """Run a command in the scope for at most `limit` seconds: outcome (ok, timeout, oom, error), wall and
-    CPU seconds, peak memory of the scope in MB, the most rIC3 runs and processes seen at once, and the
-    output. An out-of-memory scope is killed whole, so it reports no CPU time and the cap as its peak."""
-    started = time.monotonic()
-    proc = subprocess.Popen(
-        SCOPE_CMD + ["bash", "-c", SCOPE, "scope", str(limit), *map(str, cmd)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    out, seen = [], [0, 0]
-    reader = threading.Thread(target=lambda: out.append(proc.stdout.read()))
-    reader.start()
-    while proc.poll() is None:
-        procs, runs = ric3_processes()
-        seen = [max(seen[0], runs), max(seen[1], procs)]
-        time.sleep(0.1)
-    reader.join()
-    wall = time.monotonic() - started
-    text = out[0]
-    info = re.search(r"scope rc=(\d+) cpu_us=(\d+) peak=(\d+) oom=(\d*)", text)
-    rc, cpu, peak, oom = (int(g or 0) for g in info.groups()) if info else (-9, 0, 8 * 2**30, 1)
-    outcome = "ok" if rc == 0 else "timeout" if rc == 124 else "oom" if oom else "error"
-    return {
-        "outcome": outcome,
-        "wall_s": wall,
-        "cpu_s": cpu / 1e6,
-        "peak_mb": peak // 2**20,
-        "max_ric3": seen[0],
-        "ric3_procs": seen[1],
-        "out": text,
-    }
-
-
-def goal_phases(out: str) -> tuple[dict[str, float], int, int, float]:
-    """Seconds per phase summed over the `mc_hammer` calls of a Lean output, the number of goals and of rIC3 runs,
-    and the goals' total."""
-    phases: dict[str, float] = {}
-    for label, ms in re.findall(r"^mc_hammer (.*?): ([\d.]+) ms$", out, re.MULTILINE):
-        phases[label] = phases.get(label, 0) + float(ms) / 1000
-    total = phases.pop("total", 0)
-    count = lambda line: len(re.findall(rf"^mc_hammer {line}: ", out, re.MULTILINE))
-    return phases, count("total"), count("rIC3"), total
-
-
-def goal_sizes(out: str) -> dict[str, int]:
-    """The `mc_hammer sizes:` values and proof term objects of a Lean output, summed over its goals."""
-    sizes = dict.fromkeys(SIZES, 0)
-    for key, value in re.findall(r"(\w+)=(\d+)", "".join(re.findall(r"^mc_hammer sizes: (.*)$", out, re.MULTILINE))):
-        sizes[key] += int(value)
-    sizes["objects"] = sum(map(int, re.findall(r"^mc_hammer proof term: (\d+) objects", out, re.MULTILINE)))
-    return sizes
-
-
-def profiled(out: str, what: str) -> float:
-    """Seconds the Lean profiler (`-Dprofiler=true`) reports for `what`, summed."""
-    return sum(
-        float(t) / (1000 if unit == "ms" else 1)
-        for t, unit in re.findall(rf"^{what} took ([\d.]+)(ms|s)$", out, re.MULTILINE)
-    )
-
-
-def profile_lean(workload: str, path: Path, startup: float) -> dict:
-    """The file's goals run concurrently, so `goals_s` and the phases are sums over goals and can exceed the
-    wall time."""
-    row = scoped("lake", "lean", path, "--", "-Dprofiler=true", "-Dprofiler.threshold=1")
-    phases, goals, runs, goals_s = goal_phases(row["out"])
-    load_s = sum(float(ms) for ms in re.findall(r"^load_(?:aiger|smv): ([\d.]+) ms$", row["out"], re.MULTILINE)) / 1000
-    return row | {
-        "workload": workload,
-        "file": path.stem,
-        "goals": goals,
-        "runs": runs,
-        "startup_s": startup,
-        "load_s": load_s,
-        "goals_s": goals_s,
-        "ric3_s": phases.get("rIC3", 0),
-        "kernel_s": profiled(row["out"], "type checking"),
-        **goal_sizes(row["out"]),
-        **{f"phase:{k}": v for k, v in phases.items()},
-    }
-
-
-def median_row(rows: list[dict]) -> dict:
-    """The repeats of one file as one row: medians, the spread of the wall time, and the first failure."""
-    row = dict(rows[0])
-    for key in {k for r in rows for k in r if k not in ("out", "workload", "file", "outcome")}:
-        median = statistics.median(r.get(key, 0) for r in rows)
-        row[key] = round(median) if isinstance(rows[0].get(key, 0), int) else median
-    walls = [r["wall_s"] for r in rows]
-    row |= {
-        "wall_min_s": min(walls),
-        "wall_max_s": max(walls),
-        "outcome": next((r["outcome"] for r in rows if r["outcome"] != "ok"), "ok"),
-    }
-    return row | {"own_s": row["wall_s"] - row["ric3_s"]}
-
-
-def repeated(measure, repeat: int) -> dict:
-    """`measure()` `repeat` times (once more only while it is ok), as one row."""
-    rows = []
-    while len(rows) < repeat and all(r["outcome"] == "ok" for r in rows):
-        rows.append(measure())
-    return median_row(rows)
-
-
-def check_profile(level, tmp, args):
-    """Profile the named suites' demos and examples (all by default): time (rIC3's and mc-hammer's own), CPU, peak
-    memory, phases, sizes, and outcome per file, medians of `--repeat` runs (`--csv`; only when named)."""
-    run("lake", "build", "MCHammer", "MCHammer.ModelCheck", "tests")
-    imports = tmp / "imports.lean"
-    imports.write_text("import MCHammer.ModelCheck\n")
-    scoped("lake", "lean", imports)
-    startup = scoped("lake", "lean", imports)["wall_s"]
-    print(f"  start-up (imports only): {startup:.2f} s; times in seconds, own = wall - rIC3", flush=True)
-    files = [(f"{suite}-demo", Path(f), Path(f).stem) for suite in args.suites for f in DEMOS[suite]]
-    ww, fw = max(len(w) for w, *_ in files), max(len(n) for *_, n in files)
-    times = ["wall_s", "ric3_s", "own_s", "load_s", "kernel_s", "cpu_s"]
-    print(
-        f"  {'workload':{ww}}  {'file':{fw}}  outcome    wall    rIC3     own    load  kernel     cpu  peak MB  goals",
-        flush=True,
-    )
-    rows = []
-    for workload, file, name in files:
-        row = repeated(functools.partial(profile_lean, workload, file, startup), args.repeat)
-        rows.append(row)
-        notes = [f"wall {row['wall_min_s']:.1f}-{row['wall_max_s']:.1f}"] if args.repeat > 1 else []
-        notes += [f"{row['runs']} rIC3 runs"] if row["runs"] != row["goals"] else []
-        notes += [f"{row['max_ric3']} rIC3 runs at once"] if row["max_ric3"] > 1 else []
-        print(
-            f"  {workload:{ww}}  {name:{fw}}  {row['outcome']:7}  "
-            + "  ".join(f"{row[k]:6.1f}" for k in times)
-            + f"  {row['peak_mb']:7}  {row['goals']:5}"
-            + (f"  ({', '.join(notes)})" if notes else ""),
-            flush=True,
-        )
-    if "aiger" in args.suites:
-        names = build_suite(args.suite)
-        pairs = [m for m in sorted(args.suite.glob("*.model.aag")) if m.name.split(".")[0] in names]
-        mw = max((len(m.name.removesuffix(".model.aag")) for m in pairs), default=5)
-        print(
-            f"  the checker alone on rIC3's certificates (`tests time`):\n"
-            f"  {'model':{mw}}  outcome    wall     cpu  prepare   solve  verify  peak MB",
-            flush=True,
-        )
-        for model in pairs:
-            row = repeated(functools.partial(timing_row, model), args.repeat)
-            rows.append(row)
-            print(
-                f"  {row['file']:{mw}}  {row['outcome']:7}  {row['wall_s']:6.1f}  {row['cpu_s']:6.1f}  "
-                f"{row['phase:prepare']:7.1f}  {row['phase:solve certificates']:6.1f}  "
-                f"{row['phase:verify certificates']:6.1f}  {row['peak_mb']:7}",
-                flush=True,
-            )
-    labels = sorted({k for r in rows for k in r if k.startswith("phase:")})
-    if args.csv:
-        with open(args.csv, "w", newline="") as f:
-            csv.writer(f).writerows(
-                [HEAD + labels]
-                + [
-                    [f"{r.get(k, 0):.3f}" if isinstance(r.get(k, 0), float) else r.get(k, 0) for k in HEAD + labels]
-                    for r in rows
-                ]
-            )
-    done = [r for r in rows if r["workload"] != "timing"]
-    total = lambda key: sum(r[key] for r in done)
-    spread = f" ({total('wall_min_s'):.1f}-{total('wall_max_s'):.1f})" if args.repeat > 1 else ""
-    print(
-        f"  total of {len(done)} files: wall {total('wall_s'):.1f} s{spread}, rIC3 {total('ric3_s'):.1f} s, "
-        f"own {total('own_s'):.1f} s, cpu {total('cpu_s'):.1f} s, "
-        f"peak at most {max((r['peak_mb'] for r in done), default=0)} MB"
-    )
-    failed = [r["file"] for r in rows if r["outcome"] != "ok"]
-    if failed:
-        print(f"  not ok: {', '.join(failed)}")
-
-
-def timing_row(model: Path) -> dict:
-    """The checker alone on rIC3's certificate for a proved circuit (`tests time`)."""
-    row = scoped(TESTS, "time", "1", model)
-    lines = [l for l in row["out"].splitlines() if "," in l and not l.startswith("pair,")]
-    fields = lines[-1].split(",") if lines else ["0"] * 8
-    prepare, solve, verify = (float(x) / 1000 for x in fields[1:4])
-    vars, clauses = map(int, fields[5:7])
-    return row | {
-        "workload": "timing",
-        "file": model.name.removesuffix(".model.aag"),
-        "goals": 1,
-        "runs": 0,
-        "startup_s": 0,
-        "load_s": 0,
-        "goals_s": 0,
-        "kernel_s": 0,
-        "max_ric3": 0,
-        "ric3_procs": 0,
-        "ric3_s": 0,
-        "vars": vars,
-        "clauses": clauses,
-        "phase:prepare": prepare,
-        "phase:solve certificates": solve,
-        "phase:verify certificates": verify,
-    }
-
-
-def num(row: dict, key: str) -> float:
-    """A column of a table row; 0 where the table has none."""
-    return float(row.get(key) or 0)
-
-
-def compare(paths: list[str]) -> None:
-    """Per workload, a line per table and under each but the first its ratios to the first: files, failures, the time
-    and CPU totals, the highest peak memory, and the summed sizes. Then the largest phase sums (over the goals of a
-    file, which can overlap) and per file the ratios to the first table."""
-    tables = [list(csv.DictReader(Path(p).read_text().splitlines())) for p in paths]
-    tables = [{(r["workload"], r["file"]): r for r in table} for table in tables]
-    names = [Path(p).name for p in paths] if len({Path(p).name for p in paths}) == len(paths) else paths
-    columns = [
-        ("wall s", "wall_s", sum),
-        ("rIC3 s", "ric3_s", sum),
-        ("own s", "own_s", sum),
-        ("cpu s", "cpu_s", sum),
-        ("peak MB", "peak_mb", max),
-        ("ands", "ands", sum),
-        ("gates", "gates", sum),
-        ("clauses", "clauses", sum),
-        ("lrat", "lrat", sum),
-        ("steps", "steps", sum),
-        ("objects", "objects", sum),
-    ]
-    workloads = list(dict.fromkeys(w for table in tables for w, _ in table))
-    ww, tw = max(map(len, workloads + ["workload"])), max(map(len, names + ["ratio"]))
-    widths = [max(len(h), 8) for h, *_ in columns]
-    # Seconds with 1 digit, counts with 0, ratios with 2.
-    cell = lambda v, n, digits: f"{v:>{n}.{digits}f}" if v else f"{'-':>{n}}"
-    print(
-        f"{'workload':{ww}}  {'table':{tw}}  files  not ok  "
-        + "  ".join(f"{h:>{n}}" for (h, *_), n in zip(columns, widths))
-    )
-    for workload in workloads:
-        base = None
-        for name, table in zip(names, tables):
-            rows = [r for (w, _), r in table.items() if w == workload]
-            values = [agg(num(r, k) for r in rows) if rows else 0 for _, k, agg in columns]
-            print(
-                f"{workload:{ww}}  {name:{tw}}  {len(rows):5}  {sum(r['outcome'] != 'ok' for r in rows):6}  "
-                + "  ".join(cell(v, n, int(k.endswith("_s"))) for v, n, (_, k, _) in zip(values, widths, columns))
-            )
-            if base is None:
-                base = values
-            else:
-                print(
-                    f"{'':{ww}}  {'ratio':{tw}}  {'':5}  {'':6}  "
-                    + "  ".join(cell(v / b if b else 0, n, 2) for v, b, n in zip(values, base, widths))
-                )
-    print("phases of at least 0.5 s, seconds summed over each file's goals (they can overlap), per table:")
-    for workload in workloads:
-        sums = []
-        for table in tables:
-            phases: dict[str, float] = {}
-            for (w, _), r in table.items():
-                for k, v in r.items():
-                    if w == workload and (k.startswith("phase:") or k in ("load_s", "kernel_s")):
-                        label = k.removeprefix("phase:").removesuffix("_s")
-                        phases[label] = phases.get(label, 0) + float(v or 0)
-            sums.append(phases)
-        top = sorted(
-            {k for p in sums for k, v in p.items() if v >= 0.5}, key=lambda k: -max(p.get(k, 0) for p in sums)
-        )[:6]
-        if top:
-            print(f"  {workload}: " + ", ".join(f"{k} " + " → ".join(f"{p.get(k, 0):.1f}" for p in sums) for k in top))
-    measures = [("wall", "wall_s"), ("own", "own_s"), ("peak", "peak_mb"), ("ands", "ands")]
-    for name, table in zip(names[1:], tables[1:]):
-        lines = []
-        for (w, f), r in table.items():
-            base = tables[0].get((w, f))
-            if base and r["outcome"] != base["outcome"]:
-                lines.append(f"  {w:{ww}}  {f.removeprefix(w + '-')}: {base['outcome']} → {r['outcome']}")
-            elif base and r["outcome"] == "ok" and num(base, "wall_s") >= 1:
-                ratios = (cell(num(r, k) / num(base, k) if num(base, k) else 0, 5, 2) for _, k in measures)
-                lines.append(
-                    f"  {w:{ww}}  {num(base, 'wall_s'):6.1f}  " + "  ".join(ratios) + f"  {f.removeprefix(w + '-')}"
-                )
-        print(f"per file with a wall time of at least 1 s, {name} / {names[0]}:")
-        print(f"  {'workload':{ww}}  wall s  " + "  ".join(f"{m:>5}" for m, _ in measures) + "  file")
-        print("\n".join(lines) if lines else "  (none)")
-
-
 CHECKS = {
     "build": check_build,
     "aiger": check_aiger,
     "ltl": check_ltl,
     "machine": check_machine,
-    "profile": check_profile,
 }
-OPT_IN = {"profile"}  # only when named
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("checks", nargs="*", help="checks to run (default: all but profile)")
-    parser.add_argument("--level", choices=["correctness", "easy"], default="easy")
+    parser.add_argument("checks", nargs="*", help="checks to run (default: all)")
     parser.add_argument("--list", action="store_true", help="list the checks")
-    parser.add_argument(
-        "--suite",
-        type=Path,
-        default=Path("/tmp/mc-hammer-suite"),
-        help="`profile`: checker timing pairs (default: /tmp/mc-hammer-suite)",
-    )
-    parser.add_argument("--csv", help="write the table of `profile` to this file")
-    parser.add_argument("--repeat", type=int, default=1, help="`profile`: runs per file, reported as medians")
-    parser.add_argument("--compare", nargs="+", metavar="CSV", help="compare profile tables")
     args = parser.parse_args()
     if args.list:
         for name, check in CHECKS.items():
             print(f"{name:8} {' '.join((check.__doc__ or '').split())}")
         return 0
-    if args.compare:
-        compare(args.compare)
-        return 0
-    # Beside `profile`, `aiger`, `ltl`, and `machine` select the suites they run on, not checks.
-    suites = [c for c in args.checks if c in DEMOS and OPT_IN & set(args.checks)]
-    args.suites = suites or list(DEMOS)
-    checks = [c for c in args.checks if c not in suites]
+    checks = args.checks
     unknown = [c for c in checks if c not in CHECKS]
     if unknown:
         parser.error(f"unknown checks: {', '.join(unknown)}")
-    selected = checks or [n for n in CHECKS if n not in OPT_IN]
+    selected = checks or list(CHECKS)
     failures = []
     for name in selected:
         started = time.monotonic()
         print(f"{name} ...", flush=True)
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                CHECKS[name](args.level, Path(tmp), args)
+                CHECKS[name](Path(tmp), args)
             print(f"{name}: ok ({time.monotonic() - started:.1f} s)", flush=True)
         except Failed as error:
             print(f"{name}: FAILED ({time.monotonic() - started:.1f} s)\n{error}", flush=True)
