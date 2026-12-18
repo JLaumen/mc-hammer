@@ -15,9 +15,10 @@ justice properties, which it checks together, several acceptance budgets at once
 fairness, each justice group alone as well. It exits with 0 whenever it finishes, and its verdict
 is the last line of stdout: `UNSAT` means SAFE and `<result>` holds an AIGER certificate, `SAT`
 means UNSAFE and `<result>` holds a witness trace, and anything else (`UNKNOWN`, a nonzero exit
-code, a missing line) is inconclusive. The executable is `rIC3/target/release/ric3`, relative to
-the working directory: the submodule `rIC3` (rIC3-mc-hammer), which `lake build` builds. The
-environment variable `MC_HAMMER_RIC3` names another executable.
+code, a missing line) is inconclusive. The executable is the one `MC_HAMMER_RIC3` names, else
+`ric3` beside the running executable (as in a release archive), else `rIC3/target/release/ric3`
+relative to the working directory (the submodule `rIC3`, rIC3-mc-hammer, which `lake build`
+builds), else `ric3` on the search path.
 -/
 
 namespace MCHammer
@@ -42,6 +43,18 @@ def circuitToAAG (circuit : Aiger.Circuit) : Except String (String × String) :=
 /-- rIC3 in the submodule `rIC3`, relative to the working directory. -/
 def ric3Executable : System.FilePath := "rIC3/target/release/ric3"
 
+/-- The rIC3 executable to run: `MC_HAMMER_RIC3` if set, then `ric3` beside the running executable,
+then `ric3Executable`, then `ric3` on the search path. -/
+def resolveRIC3 : IO String := do
+  if let some configured ← IO.getEnv "MC_HAMMER_RIC3" then
+    return configured
+  let adjacent := ((← IO.appPath).parent.get! / "ric3").withExtension System.FilePath.exeExtension
+  if ← adjacent.pathExists then
+    return adjacent.toString
+  if ← ric3Executable.pathExists then
+    return ric3Executable.toString
+  return "ric3"
+
 /-- rIC3's answer: a certificate, a counterexample, or a message why there is neither. -/
 inductive RIC3Result where
   | safe (certificate : Aiger.Parsed)
@@ -61,7 +74,7 @@ def runRIC3 (circuit : Aiger.Circuit) : IO (RIC3Result × Timings) :=
     let serialized ← IO.monoNanosNow
 
     let output ← IO.Process.output {
-      cmd := (← IO.getEnv "MC_HAMMER_RIC3").getD ric3Executable.toString
+      cmd := ← resolveRIC3
       args := #["check", modelPath.toString, "--cert", resultPath.toString,
         "--ui", "false", engine] }
     let finished ← IO.monoNanosNow

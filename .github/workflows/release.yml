@@ -1,0 +1,75 @@
+name: Release
+
+# Builds the `mc-hammer` command line for Linux x86_64 and attaches it to the draft release of a pushed tag, created if
+# missing, together with the `ric3` of the rIC3-mc-hammer release that the submodule `rIC3` points at, and CaDiCaL of
+# the version Lean ships. Releases are immutable once published, so publish the draft only after this has run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build and attach the binaries to (its release must be a draft or not exist)
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CADICAL_TAG: rel-3.0.1
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          submodules: true
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: lake build mc-hammer
+      - name: Download ric3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ric3_tag=$(git -C rIC3 describe --tags --exact-match)
+          gh release download "$ric3_tag" -R JLaumen/rIC3-mc-hammer -p '*-x86_64-linux.tar.gz' -O ric3.tar.gz
+          mkdir ric3 && tar -xzf ric3.tar.gz -C ric3 --strip-components=1
+      # Lean's own CaDiCaL needs the toolchain's libc++; this one only the system's C++ library, as `ric3` does.
+      - name: Build CaDiCaL
+        run: |
+          git clone --depth 1 -b "$CADICAL_TAG" https://github.com/arminbiere/cadical .cadical
+          cd .cadical && ./configure && make -j"$(nproc)"
+      - name: Package
+        run: |
+          name="mc-hammer-${TAG#v}-x86_64-linux"
+          mkdir -p "$name/licenses"
+          cp .lake/build/bin/mc-hammer ric3/ric3 .cadical/build/cadical README.md "$name/"
+          cp LICENSE "$name/licenses/mc-hammer"
+          cp ric3/LICENSE "$name/licenses/rIC3-mc-hammer"
+          cp .cadical/LICENSE "$name/licenses/cadical"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+      # Outside the repository, so that only the binaries beside `mc-hammer` can be found.
+      - name: Smoke test
+        run: |
+          cp examples/aiger/arbiter_unsafe.aag examples/aiger/philosophers.aag /tmp/
+          cd /tmp
+          "$GITHUB_WORKSPACE/$NAME/mc-hammer" --version
+          "$GITHUB_WORKSPACE/$NAME/mc-hammer" philosophers.aag
+          status=0; "$GITHUB_WORKSPACE/$NAME/mc-hammer" arbiter_unsafe.aag || status=$?
+          test "$status" -eq 10
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 \
+            || gh release create "$TAG" --draft --verify-tag --title "mc-hammer ${TAG#v}" --notes ""
+          gh release upload "$TAG" "$NAME.tar.gz" "$NAME.tar.gz.sha256" --clobber
