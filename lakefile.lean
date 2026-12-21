@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package «mc-hammer» where
-  version := v!"0.1.0"
+  version := v!"4.37.1"
   extraDepTargets := #[`ric3]
 
 lean_lib MCHammer where

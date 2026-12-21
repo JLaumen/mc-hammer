@@ -17,36 +17,43 @@ writes their CNFs.
 open MCHammer
 
 private def usage : String :=
-  "mc-hammer: verified model checker and certificate checker\n\n" ++
+  "mc-hammer: check AIGER models and SMV programs, and verify every answer\n" ++
+  "\n" ++
   "Usage:\n" ++
   "  mc-hammer [options] <model.aag|model.aig|program.smv>\n" ++
-  "  mc-hammer [options] <model.aag|model.aig> <witness.aag|witness.aig>\n\n" ++
+  "  mc-hammer [options] <model.aag|model.aig> <witness.aag|witness.aig>\n" ++
+  "\n" ++
+  "The first form runs rIC3 on the model and checks its certificate or counterexample.\n" ++
+  "The second form checks an existing Certifaiger witness for the model, without rIC3.\n" ++
+  "Files ending in .smv or .nusmv are read as SMV programs, all others as AIGER.\n" ++
+  "\n" ++
   "Options:\n" ++
-  "  --solver <cadical>       use this CaDiCaL-compatible solver\n" ++
-  "  --each                   check each specification of a program on its own\n" ++
-  "  --unsafe                 check only the nine Boolean obligations (with a witness)\n" ++
-  "  --dump [path-prefix]     write the nine counterexample CNFs and stop (with a witness)\n" ++
-  "  --print-model <path>     additionally write the parsed model as AAG\n" ++
-  "  --print-witness <path>   additionally write the parsed witness as AAG\n" ++
-  "  --version                print the version and exit\n" ++
-  "  --help                   print this help and exit\n\n" ++
-  "Options must precede the paths. The dump prefix is used literally: '--dump run-'\n" ++
-  "writes run-reset.cnf through run-consistent.cnf.\n\n" ++
-  "Given only a model (a file ending in .smv or .nusmv is read as an SMV program),\n" ++
-  "rIC3 runs once, up to three times for an SMV program\n" ++
-  "with G a -> G b specifications. Exit code 0 proves the model safe and live (the program\n" ++
-  "correct) from its checked certificate; 10 proves it unsafe or not live (a specification\n" ++
-  "violated) from a counterexample checked against the model (the program itself); 1 means\n" ++
-  "no answer was established. With --each, every specification is checked alone and\n" ++
-  "reported; exit 10 when one is violated, 1 when one is undecided.\n\n" ++
-  "Given a witness, success proves the parsed model safe and live; with --unsafe, it\n" ++
-  "establishes only the nine certificate obligations.\n" ++
-  "The default solver is searched beside this executable and the Lean toolchain.\n" ++
-  "Use --solver to select another CaDiCaL-compatible executable.\n" ++
-  "rIC3 is MC_HAMMER_RIC3 if set, else the binary installed by `lake build` (beside\n" ++
-  "this executable or via LEAN_PATH), else ric3 on PATH.\n" ++
-  "The SAT solver is untrusted: every accepted UNSAT answer carries an LRAT\n" ++
-  "proof checked by Lean's verified bv_decide checker."
+  "  --each                   check each specification of an SMV program separately\n" ++
+  "  --solver <path>          use this CaDiCaL-compatible SAT solver\n" ++
+  "  --print-model <path>     also write the AIGER model in ASCII\n" ++
+  "  --version                print the version\n" ++
+  "  --help                   print this help\n" ++
+  "\n" ++
+  "Options with a witness:\n" ++
+  "  --unsafe                 check only the nine proof obligations, not that they\n" ++
+  "                           make the model safe and live\n" ++
+  "  --dump [prefix]          write the obligations to <prefix>reset.cnf, ..., and stop\n" ++
+  "  --print-witness <path>   also write the witness in ASCII\n" ++
+  "\n" ++
+  "Exit codes:\n" ++
+  "  0   the model is safe and live, the program correct, or the witness valid\n" ++
+  "  10  a property is violated; the counterexample was checked\n" ++
+  "  1   no answer: undecided, a tool failed, or a certificate was rejected\n" ++
+  "  2   wrong usage or unreadable input\n" ++
+  "\n" ++
+  "With --each, the exit code is 1 if a specification is undecided, else 10 if one is\n" ++
+  "violated.\n" ++
+  "\n" ++
+  "Tools:\n" ++
+  "  rIC3 is $MC_HAMMER_RIC3 if set, else the binary installed by `lake build`, else\n" ++
+  "  ric3 on PATH. The SAT solver is the cadical beside this program, else the one of\n" ++
+  "  the Lean toolchain, else cadical on PATH. Neither is trusted: Lean's verified\n" ++
+  "  checker checks every proof."
 
 private structure Options where
   solver : String := ""
@@ -264,7 +271,7 @@ private def run (o : Options) : ExceptT UInt8 IO Unit := do
 
 def main (args : List String) : IO UInt32 := do
   match args with
-  | ["--version"] => IO.println "mc-hammer 0.1.0"; return 0
+  | ["--version"] => IO.println "mc-hammer 4.37.1"; return 0
   | ["--help"] | ["-h"] => IO.println usage; return 0
   | _ =>
       match parseOptions args with

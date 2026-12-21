@@ -12,8 +12,8 @@ The untrusted elaboration of a parsed module (`Smv/Parser`) into an `Smv.Program
 and the reader of SMV files, `parseProgramBytes` and `parseProgramFile`. Theorems are about the
 `Program`, so elaboration only needs to fail rather than guess: it rejects every construct outside
 the fragment of `Smv/Syntax`, and every program that NuSMV 2.7 rejects for its syntax, its types,
-or the rules of its assignments and input variables (`README.md` lists the runtime errors, which it
-does not check).
+or the rules of its assignments and input variables (`docs/reference.md` lists the runtime
+errors, which it does not check).
 
 An enumeration of integers becomes the range of its smallest to its largest value, with an `INVAR`
 that keeps it among its values when they leave gaps. Symbolic constants get integer codes, those of

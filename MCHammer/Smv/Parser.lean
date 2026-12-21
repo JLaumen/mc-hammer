@@ -10,7 +10,7 @@ public import Std.Data.HashMap
 
 The untrusted reader of the modules of an SMV file into `RawModule`s, whose names are still words;
 `Smv/Flatten` instantiates them from `MODULE main`, and `Smv/Elaborate` gives the result its
-meaning. `README.md` lists the sections and expressions.
+meaning. `docs/reference.md` lists the sections and expressions.
 
 Words are lexed as NuSMV lexes identifiers: a letter or `_`, then letters, digits, `_`, `$`, `#`,
 and `-`, so that `x-1` is one word and `a->b` reads `a-`, `>`, `b`. A word also takes the `.` of a

@@ -53,11 +53,11 @@ private def packed {β : Type} [ToExpr β] (decode : Name) (read : IO β) : Meta
   return mkApp (mkConst decode) (mkConst name)
 
 /--
-Load an ASCII or binary AIGER file as an `Aiger.Circuit`. The path is
-resolved against the working directory.
+Load an AIGER file, ASCII or binary, as an `Aiger.Circuit`. The path is relative to the working
+directory.
 
-    def demoModel : Aiger.Circuit := by
-      load_aiger "circuit.aag"
+    def arbiter : Aiger.Circuit := by
+      load_aiger "examples/aiger/arbiter.aag"
 -/
 syntax "load_aiger " term:max : tactic
 
@@ -75,9 +75,8 @@ private def packedProgram (read : IO Smv.Program) : MetaM Expr :=
   packed ``Smv.PackedProgram.decode (Smv.PackedProgram.encode <$> read)
 
 /--
-Load an SMV file as an `Smv.Program`. The path is resolved against the
-working directory; the parser is untrusted, and theorems are about the
-program it produces.
+Load an SMV file as an `Smv.Program`. The path is relative to the working directory. Theorems are
+about the resulting program, not the file: the parser is not trusted.
 
     def handshake : Smv.Program := by
       load_smv "examples/smv/handshake.smv"
@@ -120,19 +119,20 @@ def smvBody.parenthesizer := PrettyPrinter.Parenthesizer.visitToken
 def smvBody.formatter := PrettyPrinter.Formatter.visitAtom Name.anonymous
 
 /--
-An `Smv.Program` written in SMV, read by the parser of `load_smv`.
+Write an `Smv.Program` in place, in the same language that `load_smv` reads.
 
-    def demoProgram : Smv.Program := smv {
+    def toggle : Smv.Program := smv {
       MODULE main
       VAR x : boolean;
       ASSIGN init(x) := FALSE; next(x) := !x;
+      LTLSPEC G F x
     }
 -/
 elab "smv " "{" body:smvBody "}" : term =>
   packedProgram (IO.ofExcept (Smv.parseProgramBytes body.raw.getAtomVal.toUTF8))
 
-/-- Replace the program `P` in the goal by the literal program it denotes, for proofs that unfold
-its parts; the kernel checks that the two are the same. -/
+/-- `smv_unfold P` replaces the program `P` in the goal by its full definition, for example before
+`smv_bounded`. The kernel checks that the two are the same. -/
 syntax "smv_unfold " term:max : tactic
 
 elab_rules : tactic
@@ -143,10 +143,9 @@ elab_rules : tactic
       let target := (← instantiateMVars (← goal.getType)).replace (if · == P then literal else none)
       replaceMainGoal [← goal.replaceTargetDefEq target]
 
-/-- Prove `P.Bounded b ib` or `P.Envelope b ib r` for a literal program `P` (`smv_unfold`) by `simp`
-and `grind`, which know the types of the names `xs` (a `List Nat`) in the state a step starts
-from; `grind` does not split implications, so a failed attempt is retried on them as disjunctions.
--/
+/-- Prove that the bounds of `mc_hammer bounds` cover a program: a goal `P.Bounded b ib` or
+`P.Envelope b ib r`, after `smv_unfold P`. It uses `simp` and `grind`. The optional argument
+`xs : List Nat` lists the variables whose types they may use in the state a step starts from. -/
 macro "smv_bounded" xs:(ppSpace term:max)? : tactic => do
   let xs ← xs.getDM `(([] : List Nat))
   `(tactic| (refine ⟨fun s init invar => ?_, fun s t invar bounds region invar' trans => ?_⟩ <;>
@@ -365,23 +364,31 @@ private def proveBoundedGoal (target : Expr) (b r : Option Term) : TacticM (Expr
   unreachable!
 
 /--
-Prove `c.IsSafe`, `c.IsLive`, their conjunction, `c.IsUnsafe`, `¬ c.IsSafe`,
-`c.IsNotLive`, or `¬ c.IsLive` for a concrete `Aiger.Circuit` `c`, or
-`P.Correct`, `P.Incorrect`, `¬ P.Correct`, `P.Satisfies s`, `P.Violates s`, or
-`¬ P.Satisfies s` for a concrete `Smv.Program` `P` and specification `s` (`P.Correct` under
-the hypotheses `P.Initially c`, `P.Invariant c`, `P.StepInvariant c`, `P.InfinitelyOften c`,
-and `P.Satisfies s`, `assumedGoal`), or `(P.compose Q).Correct` from `(P.guarantee Q).Correct`
-and `(P.context Q).Correct` (`proveComposeGoal?`), by running rIC3 and checking its answer.
-`mc_hammer bounds [("x", lo, hi), …]`, optionally `within [(…)]`, does so for a program with
-`integer` names (`proveBoundedGoal`), and `mc_hammer bounds` with bounds it infers.
-It also proves `m.Always G`, `m.AlwaysUnder A G`, `m.Satisfies φ`, their negations,
-`m.Reaches P`, and `m.Violates φ` for a Lean machine `m = Machine.mk init next` over
-bit-representable types (`proveMachineGoal`);
-`mc_hammer [f, g, …]` unfolds the definitions `f`, `g`, … when it reflects the machine, beside the
-head constants of `next`, `G`, `A` and the atoms of `φ`.
+Prove or refute a property with the model checker rIC3, and check its answer in Lean.
 
-    theorem demoModelSafeAndLive : demoModel.IsSafe ∧ demoModel.IsLive := by
+    theorem arbiter_ok : arbiter.IsSafe ∧ arbiter.IsLive := by
       mc_hammer
+
+It proves these goals:
+
+* for a circuit `c : Aiger.Circuit`: `c.IsSafe`, `c.IsLive`, `c.IsSafe ∧ c.IsLive`,
+  `c.IsUnsafe` (`¬ c.IsSafe`), and `c.IsNotLive` (`¬ c.IsLive`);
+* for a program `P : Smv.Program`: `P.Correct`, `P.Incorrect` (`¬ P.Correct`), `P.Satisfies s`,
+  `P.Violates s` (`¬ P.Satisfies s`), and `(P.compose Q).Correct`;
+* for a machine `m : Machine σ ι`: `m.Always G`, `m.AlwaysUnder A G`, `m.Satisfies φ`, the
+  negations of these three (`m.Violates φ` is `¬ m.Satisfies φ`), and `m.Reaches P`.
+
+Facts about `P` or `m` in the local context, such as `P.Invariant c`, `P.Satisfies s`, or
+`m.Always H`, are used as assumptions.
+
+Variants:
+
+* `mc_hammer bounds [("x", lo, hi), …]` gives an interval for each unbounded integer: an `integer`
+  variable of a program, or an `Int` or `Nat` field of a machine.
+* `mc_hammer bounds […] within [("x", lo, hi), …]` also gives a smaller box that the reachable
+  states stay in, when the intervals cannot be proved without it.
+* `mc_hammer bounds` finds the intervals by itself (programs only).
+* `mc_hammer [f, g]` unfolds the definitions `f` and `g` in a machine and its property.
 -/
 syntax (name := mcHammerTactic) "mc_hammer"
   (&" bounds" (ppSpace colGt term:max (&" within " term:max)?)?)? (" [" ident,* "]")? : tactic
@@ -417,8 +424,9 @@ elab_rules : tactic
       IO.println s!"mc_hammer total: {formatMs (← elapsedSince started)}"
       IO.println s!"mc_hammer proof term: {← proof.numObjs} objects"
 
-/-- Reduce `P.Satisfies s`, for an invariant specification `s` of a concrete `Smv.Program` `P`
-with expression `p`, to `∀ s, P.Typed s → p.holdsAt s = true` (`validGoal`). -/
+/-- Reduce the goal `P.Satisfies s`, where `s` is an invariant specification with expression `p`, to
+`∀ t, P.Typed t → p.holdsAt t = true`: `p` holds in every state that respects the variable types.
+Use it to prove an invariant in Lean instead of with `mc_hammer`. -/
 syntax "smv_valid" : tactic
 
 elab_rules : tactic
