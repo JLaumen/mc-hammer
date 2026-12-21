@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Ruff
+        run: |
+          pipx run --spec ruff==0.17.8 ruff format --check
+          pipx run --spec ruff==0.17.8 ruff check
+      - uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+      - name: Restore the Lake build
+        uses: actions/cache/restore@v6
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
+          restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
+      - name: Install elan
+        run: |
+          [ -x ~/.elan/bin/elan ] || curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build
+        # The cached rIC3 is removed so that every run checks the pinned release download.
+        run: |
+          rm -f .lake/build/bin/ric3 .lake/build/bin/ric3.version
+          lake build
+      # Saved before the tests, so that a failing test does not lose the build.
+      - name: Save the Lake build
+        uses: actions/cache/save@v6
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
+      - name: Test
+        run: python3 test.py

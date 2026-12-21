@@ -221,8 +221,7 @@ def cnfSizes (prepared : Obligations.Prepared) : List Nat :=
     cnfs.foldl (fun n cnf => cnf.clauses.foldl (· + ·.size) n) 0]
 
 /-- The sizes of a goal's target and of rIC3's answer: for a SAFE certificate its obligations (CNFs
-summed over the nine), for a counterexample its steps. `test.py profile` reads the `key=value`
-pairs. -/
+summed over the nine), for a counterexample its steps, as `key=value` pairs. -/
 private def printSizes (target : Aiger.Circuit) (answer : Answer) : IO Unit := do
   let more := match answer with
     | .safe c =>

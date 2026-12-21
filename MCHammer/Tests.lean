@@ -9,7 +9,7 @@ import MCHammer.Tests.Metrics
 
 The Lean side of `test.py`. Run from the repository root, like `mc_hammer`.
 
-- `tests aiger`, `tests ltl`: the unit tests of `test.py --level correctness`; `aiger`: the AIGER
+- `tests aiger`, `tests ltl`: the unit tests of `test.py`; `aiger`: the AIGER
   reader (with traces, their replay, and the packed form of circuits), `Aig` builders and
   `Smv/Bits` expressions, the CNF encoding against CaDiCaL, and the checker input and the
   obligations of small certificates; `ltl`: the SMV reader (including rejected inputs) and the
