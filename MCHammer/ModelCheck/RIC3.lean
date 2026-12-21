@@ -15,9 +15,9 @@ justice properties, which it checks together, several acceptance budgets at once
 fairness, each justice group alone as well. It exits with 0 whenever it finishes, and its verdict
 is the last line of stdout: `UNSAT` means SAFE and `<result>` holds an AIGER certificate, `SAT`
 means UNSAFE and `<result>` holds a witness trace, and anything else (`UNKNOWN`, a nonzero exit
-code, a missing line) is inconclusive. The executable is `rIC3/target/release/ric3`, relative to
-the working directory: the submodule `rIC3` (rIC3-mc-hammer), which `lake build` builds. The
-environment variable `MC_HAMMER_RIC3` names another executable.
+code, a missing line) is inconclusive. The executable is `MC_HAMMER_RIC3` if set, else the `ric3`
+binary installed by `lake build` (beside the running executable or found via `LEAN_PATH`), else
+`ric3` on `PATH`.
 -/
 
 namespace MCHammer
@@ -39,8 +39,30 @@ def circuitToAAG (circuit : Aiger.Circuit) : Except String (String × String) :=
   let engine := if circuit.justice.size == 1 && circuit.bad.isEmpty then "portfolio" else "general"
   return (engine, Aiger.Printer.circuitToAag circuit)
 
-/-- rIC3 in the submodule `rIC3`, relative to the working directory. -/
-def ric3Executable : System.FilePath := "rIC3/target/release/ric3"
+/-- Candidate locations for the `ric3` binary installed by `lake build`: beside the running
+executable (the `mc-hammer` command), and in the `bin/` directory paired with each `LEAN_PATH` entry
+(Lean under Lake, for this package or as a dependency, from any working directory). -/
+private def ric3Candidates : IO (Array System.FilePath) := do
+  let exe := System.FilePath.mk "ric3" |>.withExtension System.FilePath.exeExtension
+  let mut out : Array System.FilePath := #[]
+  if let some dir := (← IO.appPath).parent then
+    out := out.push (dir / exe)
+  if let some leanPath ← IO.getEnv "LEAN_PATH" then
+    for dir in System.SearchPath.parse leanPath do
+      if let some buildDir := dir.parent.bind (·.parent) then
+        out := out.push (buildDir / "bin" / exe)
+  return out
+
+/-- The rIC3 executable to run: `MC_HAMMER_RIC3` if set and non-empty, then a binary installed by
+`lake build`, then `ric3` on `PATH`. -/
+def resolveRIC3 : IO String := do
+  if let some configured ← IO.getEnv "MC_HAMMER_RIC3" then
+    if !configured.isEmpty then
+      return configured
+  for path in ← ric3Candidates do
+    if ← path.pathExists then
+      return path.toString
+  return "ric3"
 
 /-- rIC3's answer: a certificate, a counterexample, or a message why there is neither. -/
 inductive RIC3Result where
@@ -63,7 +85,7 @@ where
     let serialized ← IO.monoNanosNow
 
     let output ← IO.Process.output {
-      cmd := (← IO.getEnv "MC_HAMMER_RIC3").getD ric3Executable.toString
+      cmd := ← resolveRIC3
       args := #["check", modelPath.toString, "--cert", resultPath.toString,
         "--ui", "false", engine] }
     let finished ← IO.monoNanosNow

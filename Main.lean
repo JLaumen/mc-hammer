@@ -33,7 +33,7 @@ private def usage : String :=
   "Options must precede the paths. The dump prefix is used literally: '--dump run-'\n" ++
   "writes run-reset.cnf through run-consistent.cnf.\n\n" ++
   "Given only a model (a file ending in .smv or .nusmv is read as an SMV program),\n" ++
-  "rIC3 (rIC3/target/release/ric3) runs once, up to three times for an SMV program\n" ++
+  "rIC3 runs once, up to three times for an SMV program\n" ++
   "with G a -> G b specifications. Exit code 0 proves the model safe and live (the program\n" ++
   "correct) from its checked certificate; 10 proves it unsafe or not live (a specification\n" ++
   "violated) from a counterexample checked against the model (the program itself); 1 means\n" ++
@@ -43,6 +43,8 @@ private def usage : String :=
   "establishes only the nine certificate obligations.\n" ++
   "The default solver is searched beside this executable and the Lean toolchain.\n" ++
   "Use --solver to select another CaDiCaL-compatible executable.\n" ++
+  "rIC3 is MC_HAMMER_RIC3 if set, else the binary installed by `lake build` (beside\n" ++
+  "this executable or via LEAN_PATH), else ric3 on PATH.\n" ++
   "The SAT solver is untrusted: every accepted UNSAT answer carries an LRAT\n" ++
   "proof checked by Lean's verified bv_decide checker."
 
